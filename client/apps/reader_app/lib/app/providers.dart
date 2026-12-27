@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:reader_app/app/app_log_store.dart';
+import 'package:reader_app/app/book_cover_cache.dart';
 import 'package:reader_app/app/book_directory_migration.dart';
 import 'package:reader_app/app/book_file_storage.dart';
 import 'package:reader_app/app/local_book_importer.dart';
@@ -116,12 +117,25 @@ final Provider<HttpClientPort> httpClientProvider = Provider<HttpClientPort>(
 final Provider<QysgSourceExecutorPort> qysgExecutorProvider =
     Provider<QysgSourceExecutorPort>((ref) {
   final db = ref.watch(databaseProvider);
-  final executor = QysgWebViewExecutor(
+  late final QysgWebViewExecutor executor;
+  executor = QysgWebViewExecutor(
     httpClient: ref.watch(httpClientProvider),
     cookieStore: ref.watch(cookieStoreProvider),
     webViewBridge: ref.watch(webViewBridgeProvider),
     userAgentStore: ref.watch(hostUserAgentStoreProvider),
     navigatorKey: rootNavigatorKey,
+    onCoverHint: (source, hint) {
+      ref.read(bookCoverCacheProvider).registerRemoteOptions(
+            hint.resolvedUrl,
+            RemoteCoverRequestOptions(
+              headers: hint.headers,
+              decrypt: hint.imageDecode
+                  ? (url, bytes) =>
+                      executor.decryptImage(source, hint.rawUrl, bytes)
+                  : null,
+            ),
+          );
+    },
     onAddBookUrl: (bookUrl) async {
       final added = await ref.read(onlineBookServiceProvider).addBookByUrl(
             bookUrl,

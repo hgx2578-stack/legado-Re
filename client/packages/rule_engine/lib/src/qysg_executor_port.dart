@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
 import 'package:core_domain/core_domain.dart';
@@ -57,6 +58,44 @@ abstract interface class QysgSourceExecutorPort {
   Future<void> dispose();
 }
 
+class QysgImageOptions {
+  const QysgImageOptions({
+    required this.url,
+    this.headers = const <String, String>{},
+    this.imageDecode = false,
+    this.optionsSuffix,
+  });
+
+  final String url;
+  final Map<String, String> headers;
+  final bool imageDecode;
+  final String? optionsSuffix;
+
+  bool get hasCustomHandling => headers.isNotEmpty || imageDecode;
+}
+
+class QysgCoverHint {
+  const QysgCoverHint({
+    required this.rawUrl,
+    required this.resolvedUrl,
+    this.headers = const <String, String>{},
+    this.imageDecode = false,
+  });
+
+  final String rawUrl;
+  final String resolvedUrl;
+  final Map<String, String> headers;
+  final bool imageDecode;
+}
+
+abstract interface class QysgImageDecryptor {
+  Future<Uint8List?> decryptImage(
+    BookSource source,
+    String url,
+    Uint8List bytes,
+  );
+}
+
 class QysgBridgeHelpers {
   const QysgBridgeHelpers._();
 
@@ -71,13 +110,40 @@ class QysgBridgeHelpers {
     return trimmed;
   }
 
-  static String stripQysgUrlOptions(String rawUrl) {
-    var clean = rawUrl.trim();
-    final idx = clean.indexOf(',{');
-    if (idx > 0) {
-      clean = clean.substring(0, idx).trim();
+  static String stripQysgUrlOptions(String rawUrl) =>
+      parseQysgImageOptions(rawUrl).url;
+
+  static QysgImageOptions parseQysgImageOptions(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    final idx = trimmed.indexOf(',{');
+    if (idx <= 0) {
+      return QysgImageOptions(url: normalizeQysgUrl(trimmed));
     }
-    return normalizeQysgUrl(clean);
+    final cleanUrl = normalizeQysgUrl(trimmed.substring(0, idx).trim());
+    final suffix = trimmed.substring(idx + 1).trim();
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(suffix);
+    } catch (_) {
+      try {
+        decoded = jsonDecode(suffix.replaceAll("'", '"'));
+      } catch (_) {
+        return QysgImageOptions(url: cleanUrl);
+      }
+    }
+    if (decoded is! Map) {
+      return QysgImageOptions(url: cleanUrl);
+    }
+    final headers = unwrapHeadersJson(decoded['headers']);
+    final rawDecode = decoded['imageDecode'];
+    final imageDecode = rawDecode == true ||
+        (rawDecode is String && rawDecode.trim().toLowerCase() == 'true');
+    return QysgImageOptions(
+      url: cleanUrl,
+      headers: headers,
+      imageDecode: imageDecode,
+      optionsSuffix: suffix,
+    );
   }
 
   static Map<String, String> unwrapHeadersJson(Object? raw) {
@@ -558,7 +624,40 @@ class QysgResultMapper {
     return kinds;
   }
 
-  static List<SearchResultItem> parseBookList(dynamic raw, BookSource source) {
+  static String? _resolveCoverWithHint(
+    String base,
+    String rawCover,
+    void Function(QysgCoverHint hint)? onCoverHint,
+  ) {
+    if (rawCover.trim().isEmpty) {
+      return null;
+    }
+    final options = QysgBridgeHelpers.parseQysgImageOptions(rawCover);
+    final resolved = _resolveUrlIfPath(base, options.url);
+    if (resolved.isEmpty) {
+      return null;
+    }
+    if (options.hasCustomHandling && onCoverHint != null) {
+      final rawWithOptions = options.optionsSuffix == null
+          ? resolved
+          : '$resolved,${options.optionsSuffix}';
+      onCoverHint(
+        QysgCoverHint(
+          rawUrl: rawWithOptions,
+          resolvedUrl: resolved,
+          headers: options.headers,
+          imageDecode: options.imageDecode,
+        ),
+      );
+    }
+    return resolved;
+  }
+
+  static List<SearchResultItem> parseBookList(
+    dynamic raw,
+    BookSource source, {
+    void Function(QysgCoverHint hint)? onCoverHint,
+  }) {
     final decoded = _decodeMaybeJson(raw);
     if (decoded is! List) {
       return const <SearchResultItem>[];
@@ -581,7 +680,7 @@ class QysgResultMapper {
       final resolvedUrl = rawUrl;
       final rawCover = _asStr(entry['coverUrl']);
       final resolvedCover =
-          rawCover.isEmpty ? null : _resolveUrlIfPath(baseOrigin, rawCover);
+          _resolveCoverWithHint(baseOrigin, rawCover, onCoverHint);
       final author = _asStr(entry['author']);
       final intro = QysgBridgeHelpers.normalizeIntro(_asStr(entry['intro']));
       final latestChapter = _asStr(entry['latestChapterTitle']).isNotEmpty
@@ -607,8 +706,9 @@ class QysgResultMapper {
   static Book parseBookInfo(
     dynamic raw,
     BookSource source,
-    String fallbackBookUrl,
-  ) {
+    String fallbackBookUrl, {
+    void Function(QysgCoverHint hint)? onCoverHint,
+  }) {
     final decoded = _decodeMaybeJson(raw);
     final map = decoded is Map ? decoded : const <Object?, Object?>{};
     final baseOrigin = QysgBridgeHelpers.normalizeQysgUrl(source.url);
@@ -621,9 +721,7 @@ class QysgResultMapper {
     final tocUrl = rawTocUrl.isNotEmpty ? rawTocUrl : bookUrl;
 
     final rawCover = _asStr(map['coverUrl']);
-    final coverUrl = rawCover.isEmpty
-        ? null
-        : _resolveUrlIfPath(tocBase, rawCover);
+    final coverUrl = _resolveCoverWithHint(tocBase, rawCover, onCoverHint);
 
     final intro = QysgBridgeHelpers.normalizeIntro(_asStr(map['intro']));
 

@@ -29,3 +29,6 @@
 
 # Local documentation
 /docs/
+
+# Local book sources
+/source/

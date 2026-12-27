@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:core_domain/core_domain.dart';
 import 'package:core_network/core_network.dart';
@@ -78,7 +79,8 @@ class _QysgCallResult {
   final List<String> toasts;
 }
 
-class QysgWebViewExecutor implements QysgSourceExecutorPort {
+class QysgWebViewExecutor
+    implements QysgSourceExecutorPort, QysgImageDecryptor {
   QysgWebViewExecutor({
     required HttpClientPort httpClient,
     required CookieStorePort cookieStore,
@@ -90,6 +92,7 @@ class QysgWebViewExecutor implements QysgSourceExecutorPort {
     this.onSaveSourceVariable,
     this.onLoadSourceCache,
     this.onSaveSourceCache,
+    this.onCoverHint,
     this.appVersion = '1.0.0',
     this.buildNumber = 1,
     this.maxCachedSessions = 3,
@@ -110,6 +113,7 @@ class QysgWebViewExecutor implements QysgSourceExecutorPort {
   final String? Function(String sourceUrl)? onLoadSourceCache;
   final Future<void> Function(String sourceUrl, String serialized)?
   onSaveSourceCache;
+  final void Function(BookSource source, QysgCoverHint hint)? onCoverHint;
   final String appVersion;
   final int buildNumber;
   final int maxCachedSessions;
@@ -1454,7 +1458,13 @@ class QysgWebViewExecutor implements QysgSourceExecutorPort {
       arguments: <String, dynamic>{'url': url, 'page': page},
       findTransport: transport,
     );
-    final items = QysgResultMapper.parseBookList(call.value, source);
+    final items = QysgResultMapper.parseBookList(
+      call.value,
+      source,
+      onCoverHint: onCoverHint == null
+          ? null
+          : (hint) => onCoverHint!(source, hint),
+    );
     if (items.isEmpty &&
         call.challenge != null &&
         !call.openedInteractiveBrowser) {
@@ -1475,7 +1485,13 @@ class QysgWebViewExecutor implements QysgSourceExecutorPort {
       'if (typeof search === "function") { return await search(key, page); } return "[]";',
       arguments: <String, dynamic>{'key': keyword, 'page': page},
     );
-    final items = QysgResultMapper.parseBookList(call.value, source);
+    final items = QysgResultMapper.parseBookList(
+      call.value,
+      source,
+      onCoverHint: onCoverHint == null
+          ? null
+          : (hint) => onCoverHint!(source, hint),
+    );
     if (items.isEmpty &&
         call.challenge != null &&
         !call.openedInteractiveBrowser) {
@@ -1491,7 +1507,14 @@ class QysgWebViewExecutor implements QysgSourceExecutorPort {
       'if (typeof info === "function") { return await info(bookurl); } return "{}";',
       arguments: <String, dynamic>{'bookurl': bookUrl},
     );
-    final book = QysgResultMapper.parseBookInfo(call.value, source, bookUrl);
+    final book = QysgResultMapper.parseBookInfo(
+      call.value,
+      source,
+      bookUrl,
+      onCoverHint: onCoverHint == null
+          ? null
+          : (hint) => onCoverHint!(source, hint),
+    );
     if ((book.title.trim().isEmpty || book.title == '未命名书籍') &&
         book.tocUrl.trim().isEmpty &&
         call.challenge != null &&
@@ -1552,6 +1575,64 @@ class QysgWebViewExecutor implements QysgSourceExecutorPort {
       throw call.challenge!;
     }
     return text;
+  }
+
+  @override
+  Future<Uint8List?> decryptImage(
+    BookSource source,
+    String url,
+    Uint8List bytes,
+  ) async {
+    if (bytes.isEmpty) {
+      return null;
+    }
+    final call = await _callQysgFunction(
+      source,
+      r'''
+      if (typeof imagedecrypt !== "function") { return null; }
+      const out = await imagedecrypt(url, image);
+      if (out == null) { return null; }
+      if (typeof out === "string") { return out; }
+      const arr = out instanceof Uint8Array ? out : new Uint8Array(out);
+      if (arr.length === 0) { return null; }
+      let bin = "";
+      for (let i = 0; i < arr.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, arr.subarray(i, i + 8192));
+      }
+      return btoa(bin);
+      ''',
+      arguments: <String, dynamic>{
+        'url': url,
+        'image': base64Encode(bytes),
+      },
+    );
+    final value = call.value;
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) {
+        return null;
+      }
+      try {
+        return base64Decode(trimmed);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (value is Uint8List) {
+      return value.isEmpty ? null : value;
+    }
+    if (value is List && value.isNotEmpty) {
+      final out = Uint8List(value.length);
+      for (var i = 0; i < value.length; i++) {
+        final item = value[i];
+        if (item is! num) {
+          return null;
+        }
+        out[i] = item.toInt() & 0xFF;
+      }
+      return out;
+    }
+    return null;
   }
 
   @override

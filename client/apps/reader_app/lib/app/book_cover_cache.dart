@@ -17,6 +17,16 @@ final bookCoverCacheProvider = Provider<BookCoverCache>((ref) {
   return cache;
 });
 
+class RemoteCoverRequestOptions {
+  const RemoteCoverRequestOptions({
+    this.headers = const <String, String>{},
+    this.decrypt,
+  });
+
+  final Map<String, String> headers;
+  final Future<Uint8List?> Function(String url, Uint8List bytes)? decrypt;
+}
+
 /// Cover art is immutable until its URL changes or the user refreshes it.
 /// This is independent of the Flutter decoded-image LRU and the chapter cache.
 class BookCoverCache extends BookCoverImages {
@@ -30,8 +40,10 @@ class BookCoverCache extends BookCoverImages {
   static const maxImageBytes = 6 * 1024 * 1024;
   static const _hotByteLimit = 8 * 1024 * 1024;
   static const _hotEntryLimit = 48;
+  static const _remoteOptionsLimit = 512;
   static final _cacheName = RegExp(r'^[a-f0-9]{64}\.cover(?:\.pending)?$');
   static const _requestBudget = Duration(seconds: 16);
+  static const _decryptBudget = Duration(seconds: 20);
 
   final Future<Directory> Function() _baseDirectory;
   final Future<Uint8List?> Function(Uri)? _download;
@@ -41,6 +53,7 @@ class BookCoverCache extends BookCoverImages {
   final _failed = LinkedHashSet<String>();
   final _revisions = <String, int>{};
   final _hot = LinkedHashMap<String, Uint8List>();
+  final _remoteOptions = LinkedHashMap<String, RemoteCoverRequestOptions>();
   int _hotBytes = 0;
 
   int get memorySizeBytes => _hotBytes;
@@ -106,6 +119,20 @@ class BookCoverCache extends BookCoverImages {
       return 'local:$localPath';
     }
     return null;
+  }
+
+  void registerRemoteOptions(String url, RemoteCoverRequestOptions options) {
+    final key = _key(url);
+    if (key == null || _disposed) return;
+    _remoteOptions.remove(key);
+    _remoteOptions[key] = options;
+    while (_remoteOptions.length > _remoteOptionsLimit) {
+      _remoteOptions.remove(_remoteOptions.keys.first);
+    }
+    // Retry covers that previously failed before headers/decryption were known.
+    if (_failed.remove(key)) {
+      _revisions[key] = (_revisions[key] ?? 0) + 1;
+    }
   }
 
   void invalidateLocal(String path) {
@@ -314,13 +341,27 @@ class BookCoverCache extends BookCoverImages {
     try {
       if (_disposed || generation != _generation) return null;
       final uri = Uri.parse(key);
+      final opts = _remoteOptions[key];
       final download = _download;
-      bytes = await (download == null ? _request(uri) : download(uri)).timeout(
-        _requestBudget,
-      );
-      if (bytes == null ||
-          bytes.lengthInBytes > maxImageBytes ||
-          !await _isDecodableImage(bytes)) {
+      bytes = await (download == null
+              ? _request(uri, headers: opts?.headers ?? const {})
+              : download(uri))
+          .timeout(_requestBudget);
+      if (bytes == null || bytes.lengthInBytes > maxImageBytes) {
+        _rememberFailure(key, generation);
+        return null;
+      }
+      final decrypt = opts?.decrypt;
+      if (decrypt != null) {
+        bytes = await decrypt(key, bytes).timeout(_decryptBudget);
+        if (bytes == null ||
+            bytes.isEmpty ||
+            bytes.lengthInBytes > maxImageBytes) {
+          _rememberFailure(key, generation);
+          return null;
+        }
+      }
+      if (!await _isDecodableImage(bytes)) {
         _rememberFailure(key, generation);
         return null;
       }
@@ -407,7 +448,10 @@ class BookCoverCache extends BookCoverImages {
     }
   }
 
-  Future<Uint8List?> _request(Uri uri) async {
+  Future<Uint8List?> _request(
+    Uri uri, {
+    Map<String, String> headers = const <String, String>{},
+  }) async {
     final client = _httpClient ??= HttpClient()
       ..connectionTimeout = const Duration(seconds: 6)
       ..idleTimeout = const Duration(seconds: 12);
@@ -416,6 +460,11 @@ class BookCoverCache extends BookCoverImages {
     try {
       request = await client.getUrl(uri).timeout(_requestBudget);
       request.headers.set(HttpHeaders.acceptHeader, 'image/*');
+      for (final entry in headers.entries) {
+        final name = entry.key.trim();
+        if (name.isEmpty) continue;
+        request.headers.set(name, entry.value);
+      }
       final response = await request.close().timeout(_requestBudget);
       if (response.statusCode != HttpStatus.ok ||
           response.contentLength > maxImageBytes) {
