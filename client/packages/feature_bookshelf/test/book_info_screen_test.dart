@@ -202,4 +202,108 @@ void main() {
     );
     expect(find.text('进度：第 2 章 · 远行'), findsOneWidget);
   });
+
+  testWidgets('有声、漫画、视频详情按类别区分标题、按钮、目录单位与内联预览', (tester) async {
+    int? pickedIndex;
+    var annotationLoads = 0;
+
+    List<BookChapter> makeEpisodes(int count, String suffix) => [
+      for (var i = 0; i < count; i++)
+        BookChapter(
+          id: 'ep-$i',
+          bookId: 'media',
+          index: i,
+          title: '第${i + 1}$suffix',
+          url: 'https://example.com/$i',
+        ),
+    ];
+
+    Widget buildScreen(BookMediaType type, List<BookChapter> chapters) =>
+        MaterialApp(
+          theme: ThemeData(splashFactory: InkRipple.splashFactory),
+          home: BookInfoScreen(
+            key: ValueKey(type),
+            initialBook: Book(
+              id: 'media',
+              title: '测试条目',
+              author: '创作者',
+              mediaType: type,
+              originName: '测试源',
+              intro: '简介内容',
+            ),
+            initialChapters: chapters,
+            isInBookshelf: false,
+            onLoadAnnotations: (_) async {
+              annotationLoads++;
+              return (
+                bookmarks: const <Bookmark>[],
+                highlights: const <ReadingHighlight>[],
+              );
+            },
+            onStartReading: (_, _, {chapterIndex}) async {
+              pickedIndex = chapterIndex;
+            },
+          ),
+        );
+
+    // Audio
+    await tester.pumpWidget(
+      buildScreen(BookMediaType.audio, makeEpisodes(8, '集')),
+    );
+    expect(find.text('有声详情'), findsOneWidget);
+    expect(find.text('加入收藏'), findsOneWidget);
+    expect(find.text('开始收听'), findsOneWidget);
+    expect(find.text('专辑地址'), findsOneWidget);
+    expect(find.text('收听记录'), findsOneWidget);
+    expect(find.text('收听时长: 未开始'), findsOneWidget);
+    expect(find.text('曲目速览'), findsNothing);
+    expect(find.text('共 8 集'), findsOneWidget);
+    await tester.tap(find.text('共 8 集'));
+    await tester.pumpAndSettle();
+    expect(find.text('曲目'), findsOneWidget);
+    expect(find.text('书签'), findsNothing);
+    expect(find.text('笔记'), findsNothing);
+    expect(annotationLoads, 0);
+    await tester.tap(find.text('第1集'));
+    await tester.pumpAndSettle();
+    expect(pickedIndex, 0);
+
+    // Manga
+    pickedIndex = null;
+    await tester.pumpWidget(
+      buildScreen(BookMediaType.manga, makeEpisodes(14, '话')),
+    );
+    expect(find.text('漫画详情'), findsOneWidget);
+    expect(find.text('加入书架'), findsOneWidget);
+    expect(find.text('开始阅读'), findsOneWidget);
+    expect(find.text('漫画地址'), findsOneWidget);
+    expect(find.text('话数速选'), findsNothing);
+    expect(find.text('共 14 话'), findsOneWidget);
+    await tester.tap(find.text('共 14 话'));
+    await tester.pumpAndSettle();
+    expect(find.text('话数'), findsOneWidget);
+    await tester.tap(find.text('第2话'));
+    await tester.pumpAndSettle();
+    expect(pickedIndex, 1);
+
+    // Video
+    pickedIndex = null;
+    await tester.pumpWidget(
+      buildScreen(BookMediaType.video, makeEpisodes(15, '集')),
+    );
+    expect(find.text('视频详情'), findsOneWidget);
+    expect(find.text('追剧收藏'), findsOneWidget);
+    expect(find.text('立即播放'), findsOneWidget);
+    expect(find.text('视频地址'), findsOneWidget);
+    expect(find.text('观看记录'), findsOneWidget);
+    expect(find.text('观看时长: 未开始'), findsOneWidget);
+    expect(find.text('剧集选集'), findsNothing);
+    expect(find.text('共 15 集'), findsOneWidget);
+    await tester.tap(find.text('共 15 集'));
+    await tester.pumpAndSettle();
+    expect(find.text('选集'), findsOneWidget);
+    await tester.tap(find.text('第3集'));
+    await tester.pumpAndSettle();
+    expect(pickedIndex, 2);
+  });
 }

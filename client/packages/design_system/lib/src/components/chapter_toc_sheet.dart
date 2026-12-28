@@ -54,6 +54,9 @@ Future<void> showChapterTocSheet({
   required int? currentChapterIndex,
   ValueChanged<BookChapter>? onSelectChapter,
   String Function(BookChapter chapter)? chapterTitle,
+  String tocLabel = '目录',
+  String unitLabel = '章',
+  bool showAnnotations = true,
   String emptyMessage = '暂无章节目录',
   String emptyBookmarkMessage = '暂无书签，在阅读时添加的书签会显示在这里',
   String emptyHighlightMessage = '暂无划线与笔记，在阅读时长按正文即可添加',
@@ -71,10 +74,12 @@ Future<void> showChapterTocSheet({
     currentChapterIndex: currentChapterIndex,
     onSelectChapter: onSelectChapter,
     chapterTitle: chapterTitle,
+    tocLabel: tocLabel,
+    unitLabel: unitLabel,
     emptyMessage: emptyMessage,
     emptyBookmarkMessage: emptyBookmarkMessage,
     emptyHighlightMessage: emptyHighlightMessage,
-    showAnnotations: true,
+    showAnnotations: showAnnotations,
     bookmarks: bookmarks,
     highlights: highlights,
     onSelectBookmark: onSelectBookmark,
@@ -90,6 +95,8 @@ class _TocSheetBody extends StatefulWidget {
     required this.chapters,
     required this.currentChapterIndex,
     this.showAnnotations = false,
+    this.tocLabel = '目录',
+    this.unitLabel = '章',
     this.bookmarks = const [],
     this.highlights = const [],
     this.onSelectChapter,
@@ -107,6 +114,8 @@ class _TocSheetBody extends StatefulWidget {
   final List<BookChapter> chapters;
   final int? currentChapterIndex;
   final bool showAnnotations;
+  final String tocLabel;
+  final String unitLabel;
   final List<Bookmark> bookmarks;
   final List<ReadingHighlight> highlights;
   final ValueChanged<BookChapter>? onSelectChapter;
@@ -453,13 +462,14 @@ class _TocSheetBodyState extends State<_TocSheetBody> {
             : a.createdAtEpochMs.compareTo(b.createdAtEpochMs),
       );
 
+    final unit = widget.unitLabel;
     final summaryText = switch (_activeTab) {
       0 =>
         query.isNotEmpty
-            ? '找到 ${visibleChapterIndices.length} / ${widget.chapters.length} 章'
+            ? '找到 ${visibleChapterIndices.length} / ${widget.chapters.length} $unit'
             : (widget.chapters.isEmpty || _currentListIndex < 0
-                  ? '共 ${widget.chapters.length} 章'
-                  : '共 ${widget.chapters.length} 章 · 当前第 ${_currentListIndex + 1} 章'),
+                  ? '共 ${widget.chapters.length} $unit'
+                  : '共 ${widget.chapters.length} $unit · 当前第 ${_currentListIndex + 1} $unit'),
       1 =>
         query.isNotEmpty
             ? '找到 ${orderedBookmarks.length} 条书签'
@@ -476,7 +486,7 @@ class _TocSheetBodyState extends State<_TocSheetBody> {
         : ((_currentListIndex + 1) / widget.chapters.length).clamp(0.0, 1.0);
 
     final searchHint = switch (_activeTab) {
-      0 => '搜索章节标题…',
+      0 => widget.unitLabel == '章' ? '搜索章节标题…' : '搜索${widget.tocLabel}…',
       1 => '搜索书签章节或摘录…',
       _ => '搜索划线原文或笔记…',
     };
@@ -486,7 +496,9 @@ class _TocSheetBodyState extends State<_TocSheetBody> {
             icon: query.isNotEmpty
                 ? Icons.search_off_rounded
                 : Icons.format_list_bulleted_rounded,
-            message: query.isNotEmpty ? '没有匹配的章节' : widget.emptyMessage,
+            message: query.isNotEmpty
+                ? (widget.unitLabel == '章' ? '没有匹配的章节' : '没有匹配的${widget.tocLabel}')
+                : widget.emptyMessage,
           )
         : Stack(
             children: <Widget>[
@@ -609,7 +621,7 @@ class _TocSheetBodyState extends State<_TocSheetBody> {
                     onSelect: _selectTab,
                     items: <CapsuleTabItem>[
                       CapsuleTabItem(
-                        label: '目录',
+                        label: widget.tocLabel,
                         count: '${widget.chapters.length}',
                       ),
                       if (widget.showAnnotations) ...<CapsuleTabItem>[

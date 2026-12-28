@@ -1004,11 +1004,39 @@ String _fallbackOnlineBookId(String sourceUrl, String bookUrl) {
   return 'net-${hash.toRadixString(16)}';
 }
 
-Book _buildFallbackBookFromItem(DiscoverSearchBook item) => Book(
+BookMediaType _resolveMediaTypeForItem(
+  DiscoverSearchBook item,
+  List<BookSource> sources,
+) {
+  for (final source in sources) {
+    if (source.url == item.sourceUrl ||
+        (item.sourceName.isNotEmpty && source.name == item.sourceName)) {
+      return switch (source.type) {
+        BookSourceType.manga => BookMediaType.manga,
+        BookSourceType.audio => BookMediaType.audio,
+        BookSourceType.video => BookMediaType.video,
+        BookSourceType.text => BookMediaType.text,
+      };
+    }
+  }
+  return BookMediaType.text;
+}
+
+String _detailRouteTitle(BookMediaType? mediaType) => switch (mediaType) {
+  BookMediaType.audio => '有声详情',
+  BookMediaType.manga => '漫画详情',
+  BookMediaType.video => '视频详情',
+  _ => '书籍详情',
+};
+
+Book _buildFallbackBookFromItem(
+  DiscoverSearchBook item, {
+  BookMediaType mediaType = BookMediaType.text,
+}) => Book(
   id: _fallbackOnlineBookId(item.sourceUrl, item.bookUrl),
   title: item.title,
   author: item.author,
-  mediaType: BookMediaType.text,
+  mediaType: mediaType,
   coverUrl: item.coverUrl,
   originUrl: item.bookUrl,
   originName: item.sourceName,
@@ -1065,7 +1093,10 @@ class _DiscoverTab extends ConsumerWidget {
           }
           return;
         }
-        final fallback = _buildFallbackBookFromItem(item);
+        final fallback = _buildFallbackBookFromItem(
+          item,
+          mediaType: _resolveMediaTypeForItem(item, ref.read(sourcesProvider)),
+        );
         try {
           await service.addOrUpdateBookOnShelf(fallback, const <BookChapter>[]);
           ref.read(booksProvider.notifier).addImportedBook(fallback);
@@ -1329,7 +1360,10 @@ class _BookInfoRouteState extends ConsumerState<_BookInfoRoute> {
   }
 
   Book _fallbackBookFromItem(DiscoverSearchBook item) =>
-      _buildFallbackBookFromItem(item);
+      _buildFallbackBookFromItem(
+        item,
+        mediaType: _resolveMediaTypeForItem(item, ref.read(sourcesProvider)),
+      );
 
   Future<void> _prepare() async {
     final shelfBooks = ref.read(booksProvider);
@@ -1417,10 +1451,18 @@ class _BookInfoRouteState extends ConsumerState<_BookInfoRoute> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
+    final pendingMediaType = widget.args.initialBook?.mediaType ??
+        (widget.args.searchItem == null
+            ? null
+            : _resolveMediaTypeForItem(
+                widget.args.searchItem!,
+                ref.watch(sourcesProvider),
+              ));
+    final pendingTitle = _detailRouteTitle(pendingMediaType);
     if (!_ready) {
       return Scaffold(
         backgroundColor: tokens.canvasBg,
-        appBar: AppBar(title: const Text('书籍详情')),
+        appBar: AppBar(title: Text(pendingTitle)),
         body: const CenteredLoading(),
       );
     }
@@ -1429,8 +1471,8 @@ class _BookInfoRouteState extends ConsumerState<_BookInfoRoute> {
     if (book == null) {
       return Scaffold(
         backgroundColor: tokens.canvasBg,
-        appBar: AppBar(title: const Text('书籍详情')),
-        body: const Center(child: Text('未提供有效书籍信息')),
+        appBar: AppBar(title: Text(pendingTitle)),
+        body: const Center(child: Text('未提供有效条目信息')),
       );
     }
 

@@ -87,6 +87,195 @@ class BookInfoScreen extends StatefulWidget {
   State<BookInfoScreen> createState() => _BookInfoScreenState();
 }
 
+class _MediaDetailProfile {
+  const _MediaDetailProfile({
+    required this.appBarTitle,
+    required this.typeLabel,
+    required this.typeIcon,
+    required this.coverWidth,
+    required this.coverHeight,
+    required this.coverCornerIcon,
+    required this.durationLabel,
+    required this.totalDurationPrefix,
+    required this.lastDurationPrefix,
+    required this.addressLabel,
+    required this.recordsLabel,
+    required this.emptyRecordsText,
+    required this.failedRecordsText,
+    required this.unitLabel,
+    required this.tocLabel,
+    required this.tocCountUnknown,
+    required this.emptyTocText,
+    required this.emptyTocSheetText,
+    required this.idleProgressText,
+    required this.addShelfLabel,
+    required this.removeShelfLabel,
+    required this.startActionLabel,
+    required this.continueActionLabel,
+    required this.showAnnotations,
+  });
+
+  final String appBarTitle;
+  final String typeLabel;
+  final IconData typeIcon;
+  final double coverWidth;
+  final double coverHeight;
+  final IconData? coverCornerIcon;
+  final String durationLabel;
+  final String totalDurationPrefix;
+  final String lastDurationPrefix;
+  final String addressLabel;
+  final String recordsLabel;
+  final String emptyRecordsText;
+  final String failedRecordsText;
+  final String unitLabel;
+  final String tocLabel;
+  final String tocCountUnknown;
+  final String emptyTocText;
+  final String emptyTocSheetText;
+  final String idleProgressText;
+  final String addShelfLabel;
+  final String removeShelfLabel;
+  final String startActionLabel;
+  final String continueActionLabel;
+  final bool showAnnotations;
+
+  bool get isVideo => typeLabel == '视频';
+
+  static _MediaDetailProfile of(BookMediaType type) => switch (type) {
+    BookMediaType.audio => const _MediaDetailProfile(
+      appBarTitle: '有声详情',
+      typeLabel: '有声',
+      typeIcon: Icons.headphones_rounded,
+      coverWidth: 104,
+      coverHeight: 104,
+      coverCornerIcon: Icons.headphones_rounded,
+      durationLabel: '收听时长',
+      totalDurationPrefix: '累计收听',
+      lastDurationPrefix: '最近收听',
+      addressLabel: '专辑地址',
+      recordsLabel: '收听记录',
+      emptyRecordsText: '暂无本专辑收听记录。',
+      failedRecordsText: '读取收听记录失败，请关闭后重试。',
+      unitLabel: '集',
+      tocLabel: '曲目',
+      tocCountUnknown: '集数未知',
+      emptyTocText: '暂无曲目',
+      emptyTocSheetText: '暂无曲目列表',
+      idleProgressText: '尚未开始收听',
+      addShelfLabel: '加入收藏',
+      removeShelfLabel: '移出收藏',
+      startActionLabel: '开始收听',
+      continueActionLabel: '继续收听',
+      showAnnotations: false,
+    ),
+    BookMediaType.manga => const _MediaDetailProfile(
+      appBarTitle: '漫画详情',
+      typeLabel: '漫画',
+      typeIcon: Icons.collections_bookmark_rounded,
+      coverWidth: 96,
+      coverHeight: 132,
+      coverCornerIcon: Icons.collections_bookmark_rounded,
+      durationLabel: '阅读时长',
+      totalDurationPrefix: '累计阅读',
+      lastDurationPrefix: '最近阅读',
+      addressLabel: '漫画地址',
+      recordsLabel: '阅读记录',
+      emptyRecordsText: '暂无本漫画阅读记录。',
+      failedRecordsText: '读取阅读记录失败，请关闭后重试。',
+      unitLabel: '话',
+      tocLabel: '话数',
+      tocCountUnknown: '话数未知',
+      emptyTocText: '暂无话数',
+      emptyTocSheetText: '暂无话数列表',
+      idleProgressText: '尚未开始阅读',
+      addShelfLabel: '加入书架',
+      removeShelfLabel: '移出书架',
+      startActionLabel: '开始阅读',
+      continueActionLabel: '继续阅读',
+      showAnnotations: false,
+    ),
+    BookMediaType.video => const _MediaDetailProfile(
+      appBarTitle: '视频详情',
+      typeLabel: '视频',
+      typeIcon: Icons.play_circle_outline_rounded,
+      coverWidth: 96,
+      coverHeight: 136,
+      coverCornerIcon: Icons.play_arrow_rounded,
+      durationLabel: '观看时长',
+      totalDurationPrefix: '累计观看',
+      lastDurationPrefix: '最近观看',
+      addressLabel: '视频地址',
+      recordsLabel: '观看记录',
+      emptyRecordsText: '暂无本视频观看记录。',
+      failedRecordsText: '读取观看记录失败，请关闭后重试。',
+      unitLabel: '集',
+      tocLabel: '选集',
+      tocCountUnknown: '集数未知',
+      emptyTocText: '暂无剧集',
+      emptyTocSheetText: '暂无剧集列表',
+      idleProgressText: '尚未开始观看',
+      addShelfLabel: '追剧收藏',
+      removeShelfLabel: '移出收藏',
+      startActionLabel: '立即播放',
+      continueActionLabel: '继续播放',
+      showAnnotations: false,
+    ),
+    BookMediaType.epub => const _MediaDetailProfile(
+      appBarTitle: '书籍详情',
+      typeLabel: 'EPUB',
+      typeIcon: Icons.menu_book_rounded,
+      coverWidth: 96,
+      coverHeight: 130,
+      coverCornerIcon: null,
+      durationLabel: '阅读时长',
+      totalDurationPrefix: '累计阅读',
+      lastDurationPrefix: '最近阅读',
+      addressLabel: '书籍地址',
+      recordsLabel: '阅读记录',
+      emptyRecordsText: '暂无本书阅读记录。',
+      failedRecordsText: '读取阅读记录失败，请关闭后重试。',
+      unitLabel: '章',
+      tocLabel: '目录',
+      tocCountUnknown: '章数未知',
+      emptyTocText: '暂无章节',
+      emptyTocSheetText: '暂无章节目录',
+      idleProgressText: '尚未开始阅读',
+      addShelfLabel: '放入书架',
+      removeShelfLabel: '移出书架',
+      startActionLabel: '开始阅读',
+      continueActionLabel: '继续阅读',
+      showAnnotations: true,
+    ),
+    BookMediaType.text => const _MediaDetailProfile(
+      appBarTitle: '书籍详情',
+      typeLabel: '小说',
+      typeIcon: Icons.menu_book_rounded,
+      coverWidth: 96,
+      coverHeight: 130,
+      coverCornerIcon: null,
+      durationLabel: '阅读时长',
+      totalDurationPrefix: '累计阅读',
+      lastDurationPrefix: '最近阅读',
+      addressLabel: '书籍地址',
+      recordsLabel: '阅读记录',
+      emptyRecordsText: '暂无本书阅读记录。',
+      failedRecordsText: '读取阅读记录失败，请关闭后重试。',
+      unitLabel: '章',
+      tocLabel: '目录',
+      tocCountUnknown: '章数未知',
+      emptyTocText: '暂无章节',
+      emptyTocSheetText: '暂无章节目录',
+      idleProgressText: '尚未开始阅读',
+      addShelfLabel: '放入书架',
+      removeShelfLabel: '移出书架',
+      startActionLabel: '开始阅读',
+      continueActionLabel: '继续阅读',
+      showAnnotations: true,
+    ),
+  };
+}
+
 class _BookInfoScreenState extends State<BookInfoScreen> {
   late Book _book;
   late List<BookChapter> _chapters;
@@ -99,6 +288,8 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
   String? _errorText;
   String? _challengeUrl;
   Map<String, String> _challengeHeaders = const <String, String>{};
+
+  _MediaDetailProfile get _profile => _MediaDetailProfile.of(_book.mediaType);
 
   @override
   void initState() {
@@ -170,7 +361,7 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
   String get _readingPosition {
     final index = _book.currentChapterIndex;
     if (!_hasReadingProgress || index < 0) {
-      return '尚未开始阅读';
+      return _profile.idleProgressText;
     }
     final catalogTitle = index < _chapters.length
         ? _chapters[index].title.trim()
@@ -193,7 +384,7 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
         ? _chapters.last.title.trim()
         : '';
     if (_chapterCount == 0) {
-      return title.isEmpty ? '暂无章节' : _displayChapterTitle(title);
+      return title.isEmpty ? _profile.emptyTocText : _displayChapterTitle(title);
     }
     return _chapterLabel(_chapterCount, title);
   }
@@ -222,7 +413,7 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
   }
 
   String _chapterLabel(int number, String title) {
-    final chapterNumber = '第 $number 章';
+    final chapterNumber = '第 $number ${_profile.unitLabel}';
     final displayTitle = _displayChapterTitle(title);
     if (displayTitle.isEmpty) return chapterNumber;
     if (_chapterMarker.hasMatch(displayTitle)) return displayTitle;
@@ -233,10 +424,11 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
     if (_busyAction) return;
     final book = _book;
     final chapters = _chapters;
+    final profile = _profile;
     var bookmarks = const <Bookmark>[];
     var highlights = const <ReadingHighlight>[];
     final load = widget.onLoadAnnotations;
-    if (load != null) {
+    if (profile.showAnnotations && load != null) {
       setState(() => _busyAction = true);
       try {
         final annotations = await load(book);
@@ -264,21 +456,28 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
       chapters: chapters,
       bookmarks: bookmarks,
       highlights: highlights,
-      onSelectBookmark: widget.onSelectBookmark,
-      onDeleteBookmark: widget.onDeleteBookmark == null
+      tocLabel: profile.tocLabel,
+      unitLabel: profile.unitLabel,
+      showAnnotations: profile.showAnnotations,
+      onSelectBookmark: profile.showAnnotations ? widget.onSelectBookmark : null,
+      onDeleteBookmark:
+          !profile.showAnnotations || widget.onDeleteBookmark == null
           ? null
           : (id) => widget.onDeleteBookmark!(book, id),
-      onSelectHighlight: widget.onSelectHighlight,
-      onEditHighlight: widget.onEditHighlight,
-      onDeleteHighlight: widget.onDeleteHighlight == null
+      onSelectHighlight: profile.showAnnotations
+          ? widget.onSelectHighlight
+          : null,
+      onEditHighlight: profile.showAnnotations ? widget.onEditHighlight : null,
+      onDeleteHighlight:
+          !profile.showAnnotations || widget.onDeleteHighlight == null
           ? null
           : (id) => widget.onDeleteHighlight!(book, id),
       currentChapterIndex: currentIndex,
       emptyMessage: _loadingDetail
-          ? '正在加载目录…'
+          ? '正在加载${profile.tocLabel}…'
           : _errorText != null
-          ? '目录加载失败，请返回详情页重试或完成验证'
-          : '暂无章节目录',
+          ? '${profile.tocLabel}加载失败，请返回详情页重试或完成验证'
+          : profile.emptyTocSheetText,
       chapterTitle: (chapter) => _displayChapterTitle(chapter.title),
       onSelectChapter: _busyAction || widget.onStartReading == null
           ? null
@@ -514,22 +713,31 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
 
   void _showPickMediaTypeSheet() {
     if (widget.onUpdateBook == null) return;
-    const options = <({BookMediaType type, String label})>[
-      (type: BookMediaType.text, label: '小说'),
-      (type: BookMediaType.audio, label: '有声'),
-      (type: BookMediaType.manga, label: '漫画'),
-      (type: BookMediaType.video, label: '视频'),
+    const options = <({BookMediaType type, String label, IconData icon})>[
+      (type: BookMediaType.text, label: '小说', icon: Icons.menu_book_rounded),
+      (type: BookMediaType.audio, label: '有声', icon: Icons.headphones_rounded),
+      (
+        type: BookMediaType.manga,
+        label: '漫画',
+        icon: Icons.collections_bookmark_rounded,
+      ),
+      (
+        type: BookMediaType.video,
+        label: '视频',
+        icon: Icons.play_circle_outline_rounded,
+      ),
     ];
     unawaited(
       showFloatingSheet<void>(
         context: context,
-        title: '选择书籍类型',
+        title: '选择内容类型',
         builder: (sheetContext) {
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: options.map((opt) {
               return AppChoiceRow(
                 label: opt.label,
+                icon: opt.icon,
                 selected: _book.mediaType == opt.type,
                 onTap: () {
                   Navigator.of(sheetContext).pop();
@@ -582,21 +790,25 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
   }
 
   void _showBookAddressSheet() {
+    final profile = _profile;
     final entries = <({String label, String value})>[
       if (_primaryBookAddress.isNotEmpty)
-        (label: _book.isLocal ? '本地路径' : '书籍地址', value: _primaryBookAddress),
+        (
+          label: _book.isLocal ? '本地路径' : profile.addressLabel,
+          value: _primaryBookAddress,
+        ),
       if (!_book.isLocal &&
           _book.tocUrl.trim().isNotEmpty &&
           _book.tocUrl.trim() != _primaryBookAddress)
         (label: '目录地址', value: _book.tocUrl.trim()),
       if (!_book.isLocal && _book.sourceUrl.trim().isNotEmpty)
-        (label: '书源地址', value: _book.sourceUrl.trim()),
+        (label: '来源地址', value: _book.sourceUrl.trim()),
     ];
     final messenger = ScaffoldMessenger.of(context);
     unawaited(
       showFloatingSheet<void>(
         context: context,
-        title: '书籍地址',
+        title: profile.addressLabel,
         builder: (sheetContext) {
           final tokens = sheetContext.tokens;
           if (entries.isEmpty) {
@@ -711,11 +923,12 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
     final loader = widget.onLoadBookReadRecords;
     if (loader == null) return;
     final book = _book;
+    final profile = _profile;
     Future<({ReadRecord? record, List<ReadSession> sessions})>? load;
     unawaited(
       showFloatingSheet<void>(
         context: context,
-        title: '阅读记录',
+        title: profile.recordsLabel,
         builder: (sheetContext) =>
             FutureBuilder<({ReadRecord? record, List<ReadSession> sessions})>(
               future: load ??= Future.sync(() => loader(book)),
@@ -739,11 +952,14 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                     Text(book.title, style: text.titleMedium),
                     const SizedBox(height: 5),
                     Text(
-                      '累计阅读 ${_formatSessionDuration(totalMs)}',
+                      '${profile.totalDurationPrefix} ${_formatSessionDuration(totalMs)}',
                       style: text.bodySmall,
                     ),
                     if (lastRead.isNotEmpty)
-                      Text('最近阅读 $lastRead', style: text.bodySmall),
+                      Text(
+                        '${profile.lastDurationPrefix} $lastRead',
+                        style: text.bodySmall,
+                      ),
                     const SizedBox(height: 14),
                     if (snapshot.connectionState != ConnectionState.done)
                       const Padding(
@@ -751,9 +967,9 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                         child: Center(child: CircularProgressIndicator()),
                       )
                     else if (snapshot.hasError)
-                      const Text('读取阅读记录失败，请关闭后重试。')
+                      Text(profile.failedRecordsText)
                     else if (sessions.isEmpty)
-                      const Text('暂无本书阅读记录。')
+                      Text(profile.emptyRecordsText)
                     else
                       ConstrainedBox(
                         constraints: BoxConstraints(maxHeight: listHeight),
@@ -842,11 +1058,12 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
 
   Widget _buildQuickActionsRow(BuildContext context) {
     final tokens = context.tokens;
+    final profile = _profile;
     final items = <Widget>[
       if (_inBookshelf) ...<Widget>[
         _buildQuickActionTile(
           context: context,
-          icon: Icons.category_outlined,
+          icon: profile.typeIcon,
           label: '类型',
           value: _mediaTypeLabel(_book.mediaType),
           onTap: widget.onUpdateBook == null ? null : _showPickMediaTypeSheet,
@@ -862,14 +1079,14 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
       _buildQuickActionTile(
         context: context,
         icon: Icons.link_rounded,
-        label: '书籍地址',
+        label: profile.addressLabel,
         value: _primaryBookAddress.isEmpty ? '暂无' : '查看/复制',
         onTap: _showBookAddressSheet,
       ),
       _buildQuickActionTile(
         context: context,
         icon: Icons.bar_chart_outlined,
-        label: '阅读记录',
+        label: profile.recordsLabel,
         value: '查看',
         onTap: widget.onLoadBookReadRecords == null
             ? null
@@ -925,14 +1142,63 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
         .toList(growable: false);
   }
 
+  Widget _buildCoverWithMediaBadge(BuildContext context) {
+    final profile = _profile;
+    final cover = MinimalBookCover(
+      title: _book.title,
+      author: _book.author,
+      mediaLabel: _book.mediaType.name.toUpperCase(),
+      coverUrl: _book.effectiveCoverUrl,
+      local: _book.isLocal,
+      width: profile.coverWidth,
+      height: profile.coverHeight,
+      allowUnifiedCover: _inBookshelf ||
+          (BookCoverImageScope.maybeOf(context)?.applyUnifiedCoverToUnadded ??
+              false),
+    );
+    final cornerIcon = profile.coverCornerIcon;
+    if (cornerIcon == null) {
+      return cover;
+    }
+    return Stack(
+      children: <Widget>[
+        cover,
+        Positioned(
+          right: 6,
+          bottom: 6,
+          child: IgnorePointer(
+            child: Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.62),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.28),
+                  width: 0.8,
+                ),
+              ),
+              child: Icon(
+                cornerIcon,
+                size: profile.isVideo ? 18 : 15,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
+    final profile = _profile;
 
     return Scaffold(
       backgroundColor: tokens.canvasBg,
       appBar: AppBar(
-        title: const Text('书籍详情'),
+        title: Text(profile.appBarTitle),
         actions: <Widget>[
           if (_loadingDetail)
             Padding(
@@ -974,19 +1240,7 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          MinimalBookCover(
-                            title: _book.title,
-                            author: _book.author,
-                            mediaLabel: _book.mediaType.name.toUpperCase(),
-                            coverUrl: _book.effectiveCoverUrl,
-                            local: _book.isLocal,
-                            width: 96,
-                            height: 130,
-                            allowUnifiedCover: _inBookshelf ||
-                                (BookCoverImageScope.maybeOf(context)
-                                        ?.applyUnifiedCoverToUnadded ??
-                                    false),
-                          ),
+                          _buildCoverWithMediaBadge(context),
                           const SizedBox(width: 14),
                           Expanded(
                             child: Column(
@@ -1008,29 +1262,36 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '阅读时长: ${_formatReadTime(_book.readTimeMs)}',
+                                  '${profile.durationLabel}: ${_formatReadTime(_book.readTimeMs)}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
-                                if (_kindTags.isNotEmpty) ...<Widget>[
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 6,
-                                    children: _kindTags
-                                        .map(
-                                          (tag) => MinimalPill(
-                                            label: tag,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 3,
-                                            ),
-                                          ),
-                                        )
-                                        .toList(growable: false),
-                                  ),
-                                ],
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: <Widget>[
+                                    MinimalPill(
+                                      label: profile.typeLabel,
+                                      icon: profile.typeIcon,
+                                      selected: true,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                    ),
+                                    ..._kindTags.map(
+                                      (tag) => MinimalPill(
+                                        label: tag,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ],
                             ),
                           ),
@@ -1040,7 +1301,7 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                     const SizedBox(height: 14),
                     _buildQuickActionsRow(context),
                     const SizedBox(height: 14),
-                    // Book actions and reading progress.
+                    // Media actions and playback/reading progress.
                     FloatingCard(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
@@ -1062,14 +1323,14 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                           const HairlineDivider(),
                           MinimalSettingRow(
                             icon: Icons.format_list_bulleted_rounded,
-                            title: '目录：$_latestChapter',
+                            title: '${profile.tocLabel}：$_latestChapter',
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
                                   _chapterCount == 0
-                                      ? '章数未知'
-                                      : '共 $_chapterCount 章',
+                                      ? profile.tocCountUnknown
+                                      : '共 $_chapterCount ${profile.unitLabel}',
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                                 const SizedBox(width: 4),
@@ -1191,7 +1452,11 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                       ),
-                      child: Text(_inBookshelf ? '移出书架' : '放入书架'),
+                      child: Text(
+                        _inBookshelf
+                            ? profile.removeShelfLabel
+                            : profile.addShelfLabel,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -1208,7 +1473,11 @@ class _BookInfoScreenState extends State<BookInfoScreen> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                       ),
-                      child: Text(_hasReadingProgress ? '继续阅读' : '开始阅读'),
+                      child: Text(
+                        _hasReadingProgress
+                            ? profile.continueActionLabel
+                            : profile.startActionLabel,
+                      ),
                     ),
                   ),
                 ],
