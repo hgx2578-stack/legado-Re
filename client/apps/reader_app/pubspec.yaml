@@ -8,6 +8,8 @@ environment:
   sdk: ^3.10.0
 
 dependencies:
+  audio_service: ^0.18.19
+  audio_session: ^0.2.4
   book_parser: ^0.1.0
   core_domain: ^0.1.0
   core_network: ^0.1.0

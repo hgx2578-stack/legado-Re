@@ -96,7 +96,16 @@ void main() {
       expect(find.byType(AudioPlayScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      final miniClose = find.byKey(const ValueKey('audio-mini-close'));
+      if (miniClose.evaluate().isNotEmpty) {
+        await tester.tap(miniClose);
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
 
       // Open MangaReaderScreen with chapters
       await tester.tap(find.text('大奉打更人').last);

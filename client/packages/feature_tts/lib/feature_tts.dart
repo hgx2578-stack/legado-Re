@@ -1,4 +1,6 @@
 export 'src/audio_play_screen.dart';
+export 'src/audio_playback_controller.dart';
+export 'src/floating_audio_mini_player.dart';
 export 'src/floating_tts_bar.dart';
 export 'src/mimo_tts_engine.dart';
 export 'src/read_aloud_edge_engine.dart';

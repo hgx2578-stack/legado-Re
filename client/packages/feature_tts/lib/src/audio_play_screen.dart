@@ -1,14 +1,11 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:core_domain/core_domain.dart';
-import 'package:core_network/core_network.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
+import 'package:feature_tts/src/audio_playback_controller.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:video_player/video_player.dart';
 
 class AudioPlayScreen extends StatefulWidget {
   const AudioPlayScreen({
@@ -22,916 +19,1011 @@ class AudioPlayScreen extends StatefulWidget {
     this.onChapterChanged,
     this.onOpenBookInfo,
     this.onVerifyChallenge,
+    this.autoPlay = true,
+    this.controller,
   });
 
   final Book book;
   final List<BookChapter> chapters;
   final int initialChapterIndex;
-  final Future<String?> Function(BookChapter chapter)? loadAudioUrl;
-  final Future<String?> Function(BookChapter chapter)? onRefreshEpisode;
+  final AudioUrlLoader? loadAudioUrl;
+  final AudioUrlLoader? onRefreshEpisode;
   final Map<String, String> requestHeaders;
   final ValueChanged<int>? onChapterChanged;
   final VoidCallback? onOpenBookInfo;
-  final Future<bool> Function(
-    String url,
-    String title,
-    Map<String, String> headers,
-  )?
-  onVerifyChallenge;
+  final AudioChallengeVerifier? onVerifyChallenge;
+  final bool autoPlay;
+  final AudioPlaybackController? controller;
 
   @override
   State<AudioPlayScreen> createState() => _AudioPlayScreenState();
 }
 
-class _AudioPlayScreenState extends State<AudioPlayScreen> {
-  AudioPlayer? _audioPlayer;
-  VideoPlayerController? _mediaController;
-  final Expando<bool> _mediaControllerDisposed = Expando<bool>();
-  HttpServer? _proxyServer;
-  HttpClient? _proxyClient;
+class _AudioPlayScreenState extends State<AudioPlayScreen>
+    with TickerProviderStateMixin {
+  late final AudioPlaybackController _controller;
+  late final AnimationController _vinylController;
+  late final AnimationController _pulseController;
+  final GlobalKey _speedButtonKey = GlobalKey();
+  final GlobalKey _sleepButtonKey = GlobalKey();
 
-  StreamSubscription<PlayerState>? _stateSub;
-  StreamSubscription<Duration>? _positionSub;
-  StreamSubscription<Duration>? _durationSub;
-  StreamSubscription<void>? _completeSub;
-  Timer? _sleepTimer;
-
-  late int _chapterIndex;
-  int _loadGeneration = 0;
-  bool _loading = false;
-  bool _isPlaying = false;
-  bool _wasPlaying = false;
-  bool _isSeeking = false;
   double _seekDraftMs = 0.0;
-  bool _completionDispatched = false;
-  double _speed = 1.0;
-  int _sleepMinutes = 0;
-  Duration _position = Duration.zero;
-  Duration _duration = Duration.zero;
-  MediaStreamTarget? _currentTarget;
-  String? _errorMessage;
-  AntiBotChallengeException? _pendingChallenge;
-
-  bool get _preferMedia3Controller =>
-      kIsWeb ||
-      defaultTargetPlatform == TargetPlatform.android ||
-      defaultTargetPlatform == TargetPlatform.iOS ||
-      defaultTargetPlatform == TargetPlatform.macOS;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
     super.initState();
-    _chapterIndex = widget.chapters.isEmpty
-        ? 0
-        : widget.initialChapterIndex.clamp(0, widget.chapters.length - 1);
-    if (widget.chapters.isNotEmpty) {
-      unawaited(
-        _loadAndPlayChapter(
-          _chapterIndex,
-          autoPlay: false,
-          notifyChapterChange: false,
-        ),
-      );
-    }
-  }
-
-  Future<void> _safeDisposeMediaController(
-    VideoPlayerController? controller,
-  ) async {
-    if (controller == null || _mediaControllerDisposed[controller] == true) {
-      return;
-    }
-    _mediaControllerDisposed[controller] = true;
-    controller.removeListener(_onMediaControllerChanged);
-    try {
-      await controller.dispose();
-    } catch (_) {}
-  }
-
-  Future<void> _disposeBackends() async {
-    _completionDispatched = false;
-    _wasPlaying = false;
-    final media = _mediaController;
-    _mediaController = null;
-    await _safeDisposeMediaController(media);
-
-    await _stateSub?.cancel();
-    _stateSub = null;
-    await _positionSub?.cancel();
-    _positionSub = null;
-    await _durationSub?.cancel();
-    _durationSub = null;
-    await _completeSub?.cancel();
-    _completeSub = null;
-
-    final audio = _audioPlayer;
-    _audioPlayer = null;
-    if (audio != null) {
-      try {
-        await audio.dispose();
-      } catch (_) {}
-    }
-
-    await _closeProxy();
-  }
-
-  Future<void> _closeProxy() async {
-    final server = _proxyServer;
-    _proxyServer = null;
-    if (server != null) {
-      try {
-        await server.close(force: true);
-      } catch (_) {}
-    }
-    final client = _proxyClient;
-    _proxyClient = null;
-    client?.close(force: true);
-  }
-
-  void _onMediaControllerChanged() {
-    final controller = _mediaController;
-    if (!mounted || controller == null) {
-      return;
-    }
-    final value = controller.value;
-    if (value.hasError && _errorMessage == null) {
-      _wasPlaying = false;
-      setState(() {
-        _isPlaying = false;
-        _errorMessage = '音频解码失败: ${value.errorDescription ?? '播放异常'}';
-      });
-      return;
-    }
-    if (!value.isInitialized) {
-      return;
-    }
-    final duration = value.duration;
-    final position = value.position;
-    final wasPlaying = _wasPlaying;
-    _wasPlaying = value.isPlaying;
-    final ended =
-        wasPlaying &&
-        !_isSeeking &&
-        duration > Duration.zero &&
-        !value.isPlaying &&
-        position >= duration - const Duration(milliseconds: 250);
-
-    setState(() {
-      _isPlaying = value.isPlaying;
-      if (!_isSeeking) {
-        _position = position;
-      }
-      _duration = duration;
-    });
-
-    if (ended && !_completionDispatched) {
-      _completionDispatched = true;
-      _handleTrackCompleted();
-    } else if (value.isPlaying) {
-      _completionDispatched = false;
-    }
-  }
-
-  void _handleTrackCompleted() {
-    if (!mounted) {
-      return;
-    }
-    if (_chapterIndex + 1 < widget.chapters.length) {
-      unawaited(_loadAndPlayChapter(_chapterIndex + 1, autoPlay: true));
-    } else {
-      setState(() {
-        _isPlaying = false;
-        _position = Duration.zero;
-      });
-    }
-  }
-
-  AudioPlayer? _ensureAudioPlayer() {
-    if (_audioPlayer != null) {
-      return _audioPlayer;
-    }
-    AudioPlayer? created;
-    runZonedGuarded(
-      () {
-        final instance = AudioPlayer();
-        _audioPlayer = instance;
-        created = instance;
-        _bindAudioPlayerStreams(instance);
-      },
-      (error, _) {
-        if (error is MissingPluginException && mounted) {
-          setState(() => _errorMessage = '当前运行环境不支持系统音频播放插件');
-        }
-      },
+    _controller = widget.controller ?? AudioPlaybackController.instance;
+    _vinylController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 18),
     );
-    return created;
-  }
-
-  void _bindAudioPlayerStreams(AudioPlayer player) {
-    try {
-      _stateSub = player.onPlayerStateChanged.listen((state) {
-        if (!mounted) {
-          return;
-        }
-        setState(() {
-          _isPlaying = state == PlayerState.playing;
-        });
-      });
-      _positionSub = player.onPositionChanged.listen((pos) {
-        if (!mounted || _isSeeking) {
-          return;
-        }
-        setState(() => _position = pos);
-      });
-      _durationSub = player.onDurationChanged.listen((dur) {
-        if (!mounted) {
-          return;
-        }
-        setState(() => _duration = dur);
-      });
-      _completeSub = player.onPlayerComplete.listen((_) {
-        _handleTrackCompleted();
-      });
-    } on MissingPluginException {
-      // Ignore missing audio plugin in headless tests.
-    } catch (_) {
-      // Ignore listener setup failures in non-UI environments.
-    }
-  }
-
-  Future<String> _resolveAudioPlayersPlayableUrl(
-    MediaStreamTarget target,
-  ) async {
-    if (target.headers.isEmpty ||
-        kIsWeb ||
-        (!target.url.startsWith('http://') &&
-            !target.url.startsWith('https://'))) {
-      return target.url;
-    }
-    await _closeProxy();
-    final client = HttpClient()..autoUncompress = false;
-    _proxyClient = client;
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _proxyServer = server;
-    unawaited(() async {
-      await for (final req in server) {
-        try {
-          final upstreamReq = await client.openUrl(
-            req.method,
-            Uri.parse(target.url),
-          );
-          upstreamReq.followRedirects = true;
-          target.headers.forEach(upstreamReq.headers.set);
-          final range = req.headers.value(HttpHeaders.rangeHeader);
-          if (range != null && range.isNotEmpty) {
-            upstreamReq.headers.set(HttpHeaders.rangeHeader, range);
-          }
-          final upstreamRes = await upstreamReq.close();
-          req.response.statusCode = upstreamRes.statusCode;
-          for (final name in const <String>[
-            HttpHeaders.contentTypeHeader,
-            HttpHeaders.contentLengthHeader,
-            HttpHeaders.contentRangeHeader,
-            HttpHeaders.acceptRangesHeader,
-          ]) {
-            final value = upstreamRes.headers.value(name);
-            if (value != null && value.isNotEmpty) {
-              req.response.headers.set(name, value);
-            }
-          }
-          await upstreamRes.pipe(req.response);
-        } catch (_) {
-          try {
-            req.response.statusCode = HttpStatus.badGateway;
-            await req.response.close();
-          } catch (_) {}
-        }
-      }
-    }());
-    return 'http://127.0.0.1:${server.port}/stream';
-  }
-
-  Future<void> _loadAndPlayChapter(
-    int index, {
-    required bool autoPlay,
-    bool notifyChapterChange = true,
-    bool forceRefresh = false,
-  }) async {
-    if (widget.chapters.isEmpty) {
-      return;
-    }
-    final generation = ++_loadGeneration;
-    final safeIdx = index.clamp(0, widget.chapters.length - 1);
-    final chapter = widget.chapters[safeIdx];
-
-    await _disposeBackends();
-    if (!mounted || generation != _loadGeneration) {
-      return;
-    }
-
-    setState(() {
-      _chapterIndex = safeIdx;
-      _loading = true;
-      _isPlaying = false;
-      _errorMessage = null;
-      _pendingChallenge = null;
-      _position = Duration.zero;
-      _duration = Duration.zero;
-      _currentTarget = null;
-    });
-
-    if (notifyChapterChange) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && generation == _loadGeneration) {
-          widget.onChapterChanged?.call(safeIdx);
-        }
-      });
-    }
-
-    try {
-      String? rawUrl;
-      final refreshLoader = widget.onRefreshEpisode;
-      if (forceRefresh && refreshLoader != null) {
-        rawUrl = await refreshLoader(chapter);
-      } else if (widget.loadAudioUrl != null) {
-        rawUrl = await widget.loadAudioUrl!(chapter);
-      } else if (chapter.url.trim().isNotEmpty) {
-        rawUrl = chapter.url.trim();
-      }
-      if (!mounted || generation != _loadGeneration) {
-        return;
-      }
-      final target = rawUrl == null
-          ? null
-          : MediaStreamTarget.parse(
-              rawUrl,
-              baseHeaders: widget.requestHeaders,
-              stripFragment: true,
-            );
-      if (target == null || target.url.isEmpty) {
-        setState(() {
-          _loading = false;
-          _currentTarget = null;
-          _errorMessage = '未能解析出本集音频播放地址';
-        });
-        return;
-      }
-      _currentTarget = target;
-      if (autoPlay) {
-        await _prepareAndMaybePlay(
-          target,
-          autoPlay: true,
-          generation: generation,
-        );
-      } else {
-        setState(() => _loading = false);
-      }
-    } on AntiBotChallengeException catch (error) {
-      if (!mounted || generation != _loadGeneration) {
-        return;
-      }
-      setState(() {
-        _loading = false;
-        _pendingChallenge = error;
-        _errorMessage = error.message;
-      });
-    } catch (error) {
-      if (!mounted || generation != _loadGeneration) {
-        return;
-      }
-      setState(() {
-        _loading = false;
-        _errorMessage = '音频地址解析失败: $error';
-      });
-    }
-  }
-
-  Future<void> _prepareAndMaybePlay(
-    MediaStreamTarget target, {
-    required bool autoPlay,
-    required int generation,
-  }) async {
-    final uri = Uri.tryParse(target.url);
-    final isHttp =
-        uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
-
-    if (_preferMedia3Controller && isHttp) {
-      VideoPlayerController? controller;
-      try {
-        controller = VideoPlayerController.networkUrl(
-          uri,
-          httpHeaders: target.headers,
-          formatHint: target.isHls ? VideoFormat.hls : null,
-        );
-        _mediaController = controller;
-        await controller.initialize();
-        if (!mounted ||
-            generation != _loadGeneration ||
-            !identical(_mediaController, controller)) {
-          await _safeDisposeMediaController(controller);
-          return;
-        }
-        controller.addListener(_onMediaControllerChanged);
-        await controller.setPlaybackSpeed(_speed);
-        if (autoPlay) {
-          await controller.play();
-        }
-        _wasPlaying = controller.value.isPlaying;
-        setState(() {
-          _loading = false;
-          _duration = controller!.value.duration;
-          _position = controller.value.position;
-          _isPlaying = controller.value.isPlaying;
-          _errorMessage = null;
-        });
-        return;
-      } on MissingPluginException {
-        if (identical(_mediaController, controller)) {
-          _mediaController = null;
-        }
-        await _safeDisposeMediaController(controller);
-      } on UnimplementedError {
-        if (identical(_mediaController, controller)) {
-          _mediaController = null;
-        }
-        await _safeDisposeMediaController(controller);
-      } catch (error) {
-        if (identical(_mediaController, controller)) {
-          _mediaController = null;
-        }
-        await _safeDisposeMediaController(controller);
-        if (!mounted || generation != _loadGeneration) {
-          return;
-        }
-        setState(() {
-          _loading = false;
-          _isPlaying = false;
-          _errorMessage = '音频播放失败: $error';
-        });
-        return;
-      }
-    }
-
-    final player = _ensureAudioPlayer();
-    if (player == null) {
-      if (mounted && generation == _loadGeneration) {
-        setState(() => _loading = false);
-      }
-      return;
-    }
-    try {
-      final sourceUrl = await _resolveAudioPlayersPlayableUrl(target);
-      if (!mounted || generation != _loadGeneration) {
-        await _closeProxy();
-        return;
-      }
-      await player.setPlaybackRate(_speed);
-      if (autoPlay) {
-        await player.play(UrlSource(sourceUrl));
-      } else {
-        await player.setSource(UrlSource(sourceUrl));
-      }
-      if (mounted && generation == _loadGeneration) {
-        setState(() {
-          _loading = false;
-          _isPlaying = autoPlay;
-          _errorMessage = null;
-        });
-      }
-    } on MissingPluginException {
-      await _closeProxy();
-      if (mounted && generation == _loadGeneration) {
-        setState(() {
-          _loading = false;
-          _errorMessage = '当前运行环境不支持系统音频播放插件';
-        });
-      }
-    } catch (error) {
-      await _closeProxy();
-      if (mounted && generation == _loadGeneration) {
-        setState(() {
-          _loading = false;
-          _errorMessage = '音频播放失败: $error';
-        });
-      }
-    }
-  }
-
-  Future<void> _playCurrent() async {
-    final target = _currentTarget;
-    if (target == null || target.url.isEmpty) {
-      await _loadAndPlayChapter(_chapterIndex, autoPlay: true);
-      return;
-    }
-    final generation = ++_loadGeneration;
-    setState(() {
-      _loading = true;
-      _errorMessage = null;
-    });
-    await _disposeBackends();
-    if (!mounted || generation != _loadGeneration) {
-      return;
-    }
-    await _prepareAndMaybePlay(
-      target,
-      autoPlay: true,
-      generation: generation,
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2400),
     );
-  }
-
-  Future<void> _togglePlayPause() async {
-    final media = _mediaController;
-    if (media != null && media.value.isInitialized) {
-      if (media.value.isPlaying) {
-        _wasPlaying = false;
-        await media.pause();
-      } else {
-        await media.play();
-      }
-      return;
-    }
-
-    if (_isPlaying) {
-      try {
-        await _audioPlayer?.pause();
-      } catch (_) {}
-      if (mounted) {
-        setState(() => _isPlaying = false);
-      }
-      return;
-    }
-    if (_audioPlayer != null &&
-        _position > Duration.zero &&
-        _currentTarget != null) {
-      try {
-        await _audioPlayer!.resume();
-        if (mounted) {
-          setState(() => _isPlaying = true);
-        }
-        return;
-      } catch (_) {}
-    }
-    await _playCurrent();
-  }
-
-  Future<void> _cycleSpeed() async {
-    const speeds = <double>[0.75, 1.0, 1.25, 1.5, 2.0];
-    final nextIdx = (speeds.indexOf(_speed) + 1) % speeds.length;
-    final nextSpeed = speeds[nextIdx];
-    setState(() => _speed = nextSpeed);
-    try {
-      final media = _mediaController;
-      if (media != null && media.value.isInitialized) {
-        await media.setPlaybackSpeed(nextSpeed);
-      } else {
-        await _audioPlayer?.setPlaybackRate(nextSpeed);
-      }
-    } catch (_) {}
-  }
-
-  void _cycleSleepTimer() {
-    const options = <int>[0, 15, 30, 60];
-    final nextIdx = (options.indexOf(_sleepMinutes) + 1) % options.length;
-    final nextMin = options[nextIdx];
-    _sleepTimer?.cancel();
-    setState(() => _sleepMinutes = nextMin);
-    if (nextMin > 0) {
-      _sleepTimer = Timer(Duration(minutes: nextMin), () async {
-        _wasPlaying = false;
-        try {
-          await _mediaController?.pause();
-          await _audioPlayer?.pause();
-        } catch (_) {}
-        if (mounted) {
-          setState(() {
-            _isPlaying = false;
-            _sleepMinutes = 0;
-          });
-        }
-      });
-    }
-  }
-
-  Future<void> _verifyAndRetry() async {
-    final challenge = _pendingChallenge;
-    final verifier = widget.onVerifyChallenge;
-    if (challenge == null || verifier == null) {
-      await _loadAndPlayChapter(
-        _chapterIndex,
-        autoPlay: true,
-        notifyChapterChange: false,
-        forceRefresh: true,
-      );
-      return;
-    }
-    final ok = await verifier(
-      challenge.challengeUrl,
-      '${widget.book.title} - 人机验证',
-      challenge.headers,
-    );
-    if (ok && mounted) {
-      await _loadAndPlayChapter(
-        _chapterIndex,
-        autoPlay: true,
-        notifyChapterChange: false,
-        forceRefresh: true,
-      );
-    }
-  }
-
-  void _openTocSheet() {
+    _controller.addListener(_onControllerChanged);
+    _controller.enterFullScreen();
     unawaited(
-      showFloatingSheet<void>(
-        context: context,
-        title: '有声章节目录 (${widget.chapters.length})',
-        builder: (sheetContext) => SizedBox(
-          height: 360,
-          child: widget.chapters.isEmpty
-              ? Center(
-                  child: Text(
-                    '暂无有声分集目录',
-                    style: Theme.of(sheetContext).textTheme.bodyMedium,
-                  ),
-                )
-              : ListView.separated(
-                  itemCount: widget.chapters.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (ctx, index) {
-                    final chapter = widget.chapters[index];
-                    final active = index == _chapterIndex;
-                    return FloatingCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      borderColor: active ? ctx.tokens.accent : null,
-                      onTap: () {
-                        Navigator.of(sheetContext).pop();
-                        unawaited(_loadAndPlayChapter(index, autoPlay: true));
-                      },
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Text(
-                              chapter.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: active
-                                    ? ctx.tokens.accent
-                                    : ctx.tokens.inkPrimary,
-                                fontWeight: active
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                          if (active)
-                            Icon(
-                              Icons.graphic_eq_rounded,
-                              size: 16,
-                              color: ctx.tokens.accent,
-                            ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-        ),
+      _controller.attachSession(
+        book: widget.book,
+        chapters: widget.chapters,
+        initialChapterIndex: widget.initialChapterIndex,
+        autoPlay: widget.autoPlay,
+        loadAudioUrl: widget.loadAudioUrl,
+        onRefreshEpisode: widget.onRefreshEpisode,
+        requestHeaders: widget.requestHeaders,
+        onChapterChanged: widget.onChapterChanged,
+        onVerifyChallenge: widget.onVerifyChallenge,
       ),
     );
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _syncAmbientAnimations();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    _syncAmbientAnimations();
+    setState(() {});
+  }
+
+  void _syncAmbientAnimations() {
+    if (_controller.isPlaying && !_reduceMotion) {
+      if (!_vinylController.isAnimating) {
+        unawaited(_vinylController.repeat());
+      }
+      if (!_pulseController.isAnimating) {
+        unawaited(_pulseController.repeat(reverse: true));
+      }
+    } else {
+      if (_vinylController.isAnimating) {
+        _vinylController.stop();
+      }
+      if (_pulseController.isAnimating) {
+        _pulseController.stop();
+      }
+    }
+  }
+
+  Future<T?> _showAnchoredMenu<T>({
+    required GlobalKey anchorKey,
+    required double menuWidth,
+    required double maxMenuHeight,
+    required Key listKey,
+    required int itemCount,
+    required Widget Function(BuildContext dialogCtx, int index) itemBuilder,
+  }) async {
+    final anchorBox =
+        anchorKey.currentContext?.findRenderObject() as RenderBox?;
+    if (anchorBox == null || !anchorBox.hasSize) return null;
+    final anchorTopLeft = anchorBox.localToGlobal(Offset.zero);
+    final anchorRect = anchorTopLeft & anchorBox.size;
+    final tokens = context.tokens;
+    final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+    return showGeneralDialog<T>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '关闭菜单',
+      barrierColor: Colors.transparent,
+      transitionDuration: reduceMotion
+          ? Duration.zero
+          : const Duration(milliseconds: 140),
+      pageBuilder: (dialogCtx, animation, _) {
+        final mediaSize = MediaQuery.sizeOf(dialogCtx);
+        final safe = MediaQuery.paddingOf(dialogCtx);
+        const gap = 8.0;
+        const margin = 10.0;
+        final left = (anchorRect.center.dx - menuWidth / 2).clamp(
+          safe.left + margin,
+          mediaSize.width - safe.right - margin - menuWidth,
+        );
+        final spaceAbove = anchorRect.top - safe.top - margin - gap;
+        final effectiveMax = spaceAbove.clamp(96.0, maxMenuHeight);
+        final bottom = mediaSize.height - anchorRect.top + gap;
+
+        return Stack(
+          children: <Widget>[
+            Positioned(
+              left: left,
+              bottom: bottom,
+              width: menuWidth,
+              child: ScaleTransition(
+                alignment: Alignment.bottomCenter,
+                scale: CurvedAnimation(
+                  parent: animation,
+                  curve: Curves.easeOutCubic,
+                ).drive(Tween<double>(begin: 0.92, end: 1.0)),
+                child: Material(
+                  color: tokens.cardSurface,
+                  clipBehavior: Clip.antiAlias,
+                  elevation: 10,
+                  shadowColor: Colors.black26,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(
+                      color: tokens.hairlineBorder,
+                      width: tokens.hairlineWidth,
+                    ),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: effectiveMax),
+                    child: ListView.builder(
+                      key: listKey,
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: itemCount,
+                      itemBuilder: itemBuilder,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _openSpeedMenu() async {
+    final tokens = context.tokens;
+    const speeds = AudioPlaybackController.speeds;
+    final chosen = await _showAnchoredMenu<double>(
+      anchorKey: _speedButtonKey,
+      menuWidth: 92,
+      maxMenuHeight: 192,
+      listKey: const ValueKey('audio-speed-menu-list'),
+      itemCount: speeds.length,
+      itemBuilder: (dialogCtx, index) {
+        final s = speeds[index];
+        final selected = (_controller.speed - s).abs() < 0.01;
+        return InkWell(
+          onTap: () => Navigator.of(dialogCtx).pop(s),
+          child: Container(
+            height: 36,
+            alignment: Alignment.center,
+            color: selected ? tokens.accentSoft : Colors.transparent,
+            child: Text(
+              '${s}x',
+              style: TextStyle(
+                color: selected ? tokens.accent : tokens.inkPrimary,
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontFeatures: const <FontFeature>[
+                  FontFeature.tabularFigures(),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (chosen != null && mounted) {
+      await _controller.setSpeed(chosen);
+    }
+  }
+
+  Future<void> _openSleepMenu() async {
+    final tokens = context.tokens;
+    const options = AudioPlaybackController.sleepOptions;
+    final total = options.length + 1;
+    final chosen = await _showAnchoredMenu<int>(
+      anchorKey: _sleepButtonKey,
+      menuWidth: 112,
+      maxMenuHeight: 224,
+      listKey: const ValueKey('audio-sleep-menu-list'),
+      itemCount: total,
+      itemBuilder: (dialogCtx, index) {
+        final isAfterEpisode = index == options.length;
+        final mins = isAfterEpisode ? -1 : options[index];
+        final selected = isAfterEpisode
+            ? _controller.sleepAfterEpisode
+            : (!_controller.sleepAfterEpisode &&
+                  _controller.sleepMinutes == mins);
+        final label = isAfterEpisode
+            ? '播完本集'
+            : (mins == 0 ? '关闭定时' : '$mins 分钟');
+        return InkWell(
+          onTap: () => Navigator.of(dialogCtx).pop(mins),
+          child: Container(
+            height: 36,
+            alignment: Alignment.center,
+            color: selected ? tokens.accentSoft : Colors.transparent,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? tokens.accent : tokens.inkPrimary,
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (chosen == null || !mounted) return;
+    if (chosen == -1) {
+      _controller.applySleepSelection(afterEpisode: true);
+    } else {
+      _controller.applySleepSelection(minutes: chosen);
+    }
+  }
+
+  String get _sleepShortLabel {
+    if (_controller.sleepAfterEpisode) return '播完本集';
+    final deadline = _controller.sleepDeadline;
+    if (deadline == null) return '定时';
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining.isNegative) return '定时';
+    final mins = math.max(1, (remaining.inSeconds / 60).ceil());
+    return '$mins分';
+  }
+
+  void _openTocSheet() {
+    final chapters = _controller.chapters.isNotEmpty
+        ? _controller.chapters
+        : widget.chapters;
+    final current = chapters.isEmpty
+        ? null
+        : chapters[_controller.chapterIndex.clamp(0, chapters.length - 1)].index;
+    unawaited(
+      showChapterTocSheet(
+        context: context,
+        chapters: chapters,
+        currentChapterIndex: current,
+        tocLabel: '曲目',
+        unitLabel: '集',
+        showAnnotations: false,
+        emptyMessage: '暂无有声曲目',
+        onSelectChapter: (chapter) {
+          final idx = chapters.indexOf(chapter);
+          if (idx >= 0) {
+            unawaited(_controller.loadAndPlayChapter(idx, autoPlay: true));
+          }
+        },
+      ),
+    );
+  }
+
+  void _minimizeToMiniPlayer() {
+    unawaited(Navigator.of(context).maybePop());
+  }
+
   String _formatDuration(Duration d) {
-    final totalSeconds = d.inSeconds;
-    final minutes = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final totalSeconds = math.max(0, d.inSeconds);
+    final hours = totalSeconds ~/ 3600;
+    final minutes = ((totalSeconds % 3600) ~/ 60).toString().padLeft(2, '0');
     final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+    if (hours > 0) {
+      return '$hours:$minutes:$seconds';
+    }
     return '$minutes:$seconds';
   }
 
   @override
   void dispose() {
-    _loadGeneration++;
-    _sleepTimer?.cancel();
-    unawaited(_disposeBackends());
+    _controller.removeListener(_onControllerChanged);
+    _controller.exitFullScreen();
+    _vinylController.dispose();
+    _pulseController.dispose();
     super.dispose();
+  }
+
+  Widget _buildAmbientBackground(BuildContext context) {
+    final tokens = context.tokens;
+    final hasCover = (widget.book.effectiveCoverUrl?.trim() ?? '').isNotEmpty;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.38),
+                  radius: 1.05,
+                  colors: <Color>[
+                    tokens.accent.withValues(alpha: isDark ? 0.28 : 0.16),
+                    tokens.canvasBg,
+                  ],
+                ),
+              ),
+            ),
+            if (hasCover)
+              ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 48, sigmaY: 48),
+                child: Transform.scale(
+                  scale: 1.18,
+                  child: MinimalBookCover(
+                    title: widget.book.title,
+                    author: widget.book.author,
+                    mediaLabel: '',
+                    coverUrl: widget.book.effectiveCoverUrl,
+                    showMediaBadge: false,
+                    showEditorialText: false,
+                    borderRadius: 0,
+                  ),
+                ),
+              ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: hasCover
+                      ? <Color>[
+                          tokens.canvasBg.withValues(
+                            alpha: isDark ? 0.62 : 0.72,
+                          ),
+                          tokens.canvasBg.withValues(
+                            alpha: isDark ? 0.78 : 0.84,
+                          ),
+                          tokens.canvasBg.withValues(
+                            alpha: isDark ? 0.94 : 0.96,
+                          ),
+                        ]
+                      : <Color>[
+                          Colors.transparent,
+                          tokens.canvasBg.withValues(alpha: 0.45),
+                          tokens.canvasBg,
+                        ],
+                  stops: const <double>[0.0, 0.52, 1.0],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeroArtwork(BuildContext context, double coverSize) {
+    final tokens = context.tokens;
+    final vinylSize = coverSize * 0.88;
+    return SizedBox(
+      width: coverSize + vinylSize * 0.34,
+      height: coverSize + 24,
+      child: AnimatedBuilder(
+        animation: _pulseController,
+        builder: (context, child) {
+          final glowScale = 1.0 + _pulseController.value * 0.08;
+          final glowAlpha = _controller.isPlaying
+              ? 0.18 + _pulseController.value * 0.14
+              : 0.08;
+          return Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              Transform.scale(
+                scale: glowScale,
+                child: Container(
+                  width: coverSize * 0.96,
+                  height: coverSize * 0.96,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: tokens.accent.withValues(alpha: glowAlpha),
+                        blurRadius: 48,
+                        spreadRadius: 10,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              child!,
+            ],
+          );
+        },
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            Transform.translate(
+              offset: Offset(coverSize * 0.24, 0),
+              child: RotationTransition(
+                turns: _vinylController,
+                child: Container(
+                  width: vinylSize,
+                  height: vinylSize,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: const SweepGradient(
+                      colors: <Color>[
+                        Color(0xFF141519),
+                        Color(0xFF2B2D35),
+                        Color(0xFF111215),
+                        Color(0xFF24262E),
+                        Color(0xFF141519),
+                      ],
+                    ),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                      width: 1.2,
+                    ),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black38,
+                        blurRadius: 18,
+                        offset: Offset(6, 10),
+                      ),
+                    ],
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: vinylSize * 0.34,
+                      height: vinylSize * 0.34,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: tokens.accent.withValues(alpha: 0.85),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.35),
+                          width: 2,
+                        ),
+                      ),
+                      child: Center(
+                        child: Container(
+                          width: vinylSize * 0.08,
+                          height: vinylSize * 0.08,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFF141519),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Transform.translate(
+              offset: Offset(-coverSize * 0.1, 0),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      blurRadius: 26,
+                      offset: const Offset(0, 14),
+                    ),
+                  ],
+                ),
+                child: MinimalBookCover(
+                  title: widget.book.title,
+                  author: widget.book.author,
+                  mediaLabel: '有声',
+                  coverUrl: widget.book.effectiveCoverUrl,
+                  width: coverSize,
+                  height: coverSize,
+                  borderRadius: 18,
+                  showMediaBadge: false,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUtilityAction({
+    required BuildContext context,
+    Key? buttonKey,
+    required IconData icon,
+    required String label,
+    bool active = false,
+    VoidCallback? onTap,
+  }) {
+    final tokens = context.tokens;
+    final color = active ? tokens.accent : tokens.inkSecondary;
+    return Expanded(
+      child: AppPressInkWell(
+        key: buttonKey,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(icon, size: 20, color: color),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  color: color,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tokens;
-    final chapter = widget.chapters.isEmpty
-        ? null
-        : widget.chapters[_chapterIndex];
-    final maxMs = _duration.inMilliseconds > 0
-        ? _duration.inMilliseconds.toDouble()
+    final chapters = _controller.chapters.isNotEmpty
+        ? _controller.chapters
+        : widget.chapters;
+    final chapter = _controller.currentChapter;
+    final duration = _controller.duration;
+    final maxMs = duration.inMilliseconds > 0
+        ? duration.inMilliseconds.toDouble()
         : 1.0;
-    final currentMs = _isSeeking
+    final currentMs = _controller.isSeeking
         ? _seekDraftMs.clamp(0.0, maxMs)
-        : _position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
-    final displayedPosition = _isSeeking
+        : _controller.position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
+    final displayedPosition = _controller.isSeeking
         ? Duration(milliseconds: currentMs.round())
-        : _position;
+        : _controller.position;
+    final errorMessage = _controller.errorMessage;
 
     return Scaffold(
       backgroundColor: tokens.canvasBg,
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
-        title: const Text('有声听书'),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        title: chapters.isEmpty
+            ? const Text('有声听书')
+            : Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.cardSurface.withValues(alpha: 0.62),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                    color: tokens.hairlineBorder,
+                    width: tokens.hairlineWidth,
+                  ),
+                ),
+                child: Text(
+                  '${_controller.chapterIndex + 1} / ${chapters.length}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.inkPrimary,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                ),
+              ),
         actions: <Widget>[
+          IconButton(
+            key: const ValueKey('audio-minimize-button'),
+            tooltip: '收起小窗',
+            onPressed: _minimizeToMiniPlayer,
+            icon: const Icon(Icons.picture_in_picture_alt_rounded),
+          ),
           if (widget.onOpenBookInfo != null)
             IconButton(
-              tooltip: '书籍详情',
+              tooltip: '有声详情',
               onPressed: widget.onOpenBookInfo,
               icon: const Icon(Icons.info_outline_rounded),
             ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+      body: Stack(
         children: <Widget>[
-          FloatingCard(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              children: <Widget>[
-                MinimalBookCover(
-                  title: widget.book.title,
-                  author: widget.book.author,
-                  mediaLabel: '听书',
-                  coverUrl: widget.book.effectiveCoverUrl,
-                  width: 120,
-                  height: 164,
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  widget.book.title,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '${widget.book.author} - ${widget.book.originName}',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 14),
-                const HairlineDivider(),
-                const SizedBox(height: 12),
-                Text(
-                  chapter?.title ?? '暂无剧集',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: tokens.accent,
-                      ),
-                ),
-                if (_loading) ...<Widget>[
-                  const SizedBox(height: 10),
-                  const SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+          _buildAmbientBackground(context),
+          SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final short = constraints.maxHeight < 600;
+                final coverSize = math
+                    .min(
+                      constraints.maxWidth * 0.52,
+                      short ? 156.0 : 212.0,
+                    )
+                    .clamp(132.0, 224.0);
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    22,
+                    short ? 8 : 16,
+                    22,
+                    short ? 16 : 24,
                   ),
-                ],
-                if (_errorMessage != null) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Text(
-                    _errorMessage!,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.error,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: math.max(
+                        0,
+                        constraints.maxHeight - (short ? 24 : 40),
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        Column(
+                          children: <Widget>[
+                            SizedBox(height: short ? 8 : 20),
+                            _buildHeroArtwork(context, coverSize),
+                            SizedBox(height: short ? 16 : 28),
+                            Text(
+                              widget.book.title,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.headlineSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              widget.book.author.trim().isEmpty
+                                  ? widget.book.originName
+                                  : '${widget.book.author} · ${widget.book.originName}',
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: tokens.inkMuted),
+                            ),
+                            const SizedBox(height: 14),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.accentSoft.withValues(alpha: 0.72),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: tokens.accent.withValues(alpha: 0.25),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  if (_controller.loading)
+                                    SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: tokens.accent,
+                                      ),
+                                    )
+                                  else
+                                    Icon(
+                                      _controller.isPlaying
+                                          ? Icons.graphic_eq_rounded
+                                          : Icons.headphones_rounded,
+                                      size: 15,
+                                      color: tokens.accent,
+                                    ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      chapter?.title ?? '暂无剧集',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            color: tokens.accent,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (errorMessage != null) ...<Widget>[
+                              const SizedBox(height: 14),
+                              FloatingCard(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                child: Column(
+                                  children: <Widget>[
+                                    Text(
+                                      errorMessage,
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.error,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    MinimalPill(
+                                      label: _controller.canVerifyChallenge
+                                          ? '去验证'
+                                          : '重试加载',
+                                      selected: true,
+                                      onTap: () => unawaited(
+                                        _controller.verifyAndRetry(),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                  ),
-                  const SizedBox(height: 8),
-                  MinimalPill(
-                    label: _pendingChallenge != null &&
-                            widget.onVerifyChallenge != null
-                        ? '去验证'
-                        : '重试加载',
-                    selected: true,
-                    onTap: () => unawaited(_verifyAndRetry()),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Slider(
-                  value: currentMs,
-                  min: 0,
-                  max: maxMs,
-                  onChangeStart: _duration.inMilliseconds > 0
-                      ? (v) {
-                          setState(() {
-                            _isSeeking = true;
-                            _seekDraftMs = v;
-                          });
-                        }
-                      : null,
-                  onChanged: _duration.inMilliseconds > 0
-                      ? (v) => setState(() => _seekDraftMs = v)
-                      : null,
-                  onChangeEnd: _duration.inMilliseconds > 0
-                      ? (v) async {
-                          final target = Duration(milliseconds: v.round());
-                          setState(() {
-                            _isSeeking = false;
-                            _position = target;
-                          });
-                          try {
-                            final media = _mediaController;
-                            if (media != null && media.value.isInitialized) {
-                              await media.seekTo(target);
-                            } else {
-                              await _audioPlayer?.seek(target);
-                            }
-                          } catch (_) {}
-                        }
-                      : null,
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      Text(
-                        _formatDuration(displayedPosition),
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      Text(
-                        _formatDuration(_duration),
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    IconButton(
-                      tooltip: '上一集',
-                      onPressed: _chapterIndex > 0
-                          ? () => unawaited(
-                                _loadAndPlayChapter(
-                                  _chapterIndex - 1,
-                                  autoPlay: true,
+                        Column(
+                          children: <Widget>[
+                            SizedBox(height: short ? 16 : 24),
+                            SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 3.5,
+                                activeTrackColor: tokens.accent,
+                                inactiveTrackColor: tokens.hairlineBorder,
+                                thumbColor: tokens.accent,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 6.5,
                                 ),
-                              )
-                          : null,
-                      icon: const Icon(Icons.skip_previous_rounded, size: 30),
-                    ),
-                    const SizedBox(width: 18),
-                    FloatingCard(
-                      padding: const EdgeInsets.all(14),
-                      borderRadius: 99,
-                      borderColor: tokens.accent,
-                      backgroundColor: tokens.accentSoft,
-                      onTap: () => unawaited(_togglePlayPause()),
-                      child: Icon(
-                        _isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        size: 32,
-                        color: tokens.accent,
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    IconButton(
-                      tooltip: '下一集',
-                      onPressed: _chapterIndex + 1 < widget.chapters.length
-                          ? () => unawaited(
-                                _loadAndPlayChapter(
-                                  _chapterIndex + 1,
-                                  autoPlay: true,
+                                overlayShape: const RoundSliderOverlayShape(
+                                  overlayRadius: 15,
                                 ),
-                              )
-                          : null,
-                      icon: const Icon(Icons.skip_next_rounded, size: 30),
+                              ),
+                              child: Slider(
+                                value: currentMs,
+                                min: 0,
+                                max: maxMs,
+                                onChangeStart: duration.inMilliseconds > 0
+                                    ? (v) {
+                                        _seekDraftMs = v;
+                                        _controller.setSeeking(true);
+                                      }
+                                    : null,
+                                onChanged: duration.inMilliseconds > 0
+                                    ? (v) => setState(() => _seekDraftMs = v)
+                                    : null,
+                                onChangeEnd: duration.inMilliseconds > 0
+                                    ? (v) => unawaited(
+                                        _controller.seekTo(
+                                          Duration(milliseconds: v.round()),
+                                        ),
+                                      )
+                                    : null,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: <Widget>[
+                                  Text(
+                                    _formatDuration(displayedPosition),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: tokens.inkMuted,
+                                      fontFeatures: const <FontFeature>[
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    _formatDuration(duration),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: tokens.inkMuted,
+                                      fontFeatures: const <FontFeature>[
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(height: short ? 10 : 18),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: <Widget>[
+                                IconButton(
+                                  tooltip: '快退 10 秒',
+                                  onPressed: duration > Duration.zero
+                                      ? () => unawaited(
+                                          _controller.seekBy(
+                                            const Duration(seconds: -10),
+                                          ),
+                                        )
+                                      : null,
+                                  icon: Icon(
+                                    Icons.replay_10_rounded,
+                                    size: 26,
+                                    color: duration > Duration.zero
+                                        ? tokens.inkPrimary
+                                        : tokens.inkMuted,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '上一集',
+                                  onPressed: _controller.hasPrev
+                                      ? () =>
+                                            unawaited(_controller.playPrevious())
+                                      : null,
+                                  icon: Icon(
+                                    Icons.skip_previous_rounded,
+                                    size: 32,
+                                    color: _controller.hasPrev
+                                        ? tokens.inkPrimary
+                                        : tokens.inkMuted,
+                                  ),
+                                ),
+                                Semantics(
+                                  button: true,
+                                  label: _controller.isPlaying ? '暂停' : '播放',
+                                  child: Material(
+                                    color: tokens.accent,
+                                    shape: const CircleBorder(),
+                                    elevation: 6,
+                                    shadowColor: tokens.accent.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                    child: InkWell(
+                                      customBorder: const CircleBorder(),
+                                      onTap: () => unawaited(
+                                        _controller.togglePlayPause(),
+                                      ),
+                                      child: SizedBox(
+                                        width: 68,
+                                        height: 68,
+                                        child: Center(
+                                          child: _controller.loading
+                                              ? SizedBox(
+                                                  width: 26,
+                                                  height: 26,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 2.6,
+                                                        color:
+                                                            tokens.cardSurface,
+                                                      ),
+                                                )
+                                              : Icon(
+                                                  _controller.isPlaying
+                                                      ? Icons.pause_rounded
+                                                      : Icons
+                                                            .play_arrow_rounded,
+                                                  size: 36,
+                                                  color: tokens.cardSurface,
+                                                ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '下一集',
+                                  onPressed: _controller.hasNext
+                                      ? () => unawaited(_controller.playNext())
+                                      : null,
+                                  icon: Icon(
+                                    Icons.skip_next_rounded,
+                                    size: 32,
+                                    color: _controller.hasNext
+                                        ? tokens.inkPrimary
+                                        : tokens.inkMuted,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '快进 10 秒',
+                                  onPressed: duration > Duration.zero
+                                      ? () => unawaited(
+                                          _controller.seekBy(
+                                            const Duration(seconds: 10),
+                                          ),
+                                        )
+                                      : null,
+                                  icon: Icon(
+                                    Icons.forward_10_rounded,
+                                    size: 26,
+                                    color: duration > Duration.zero
+                                        ? tokens.inkPrimary
+                                        : tokens.inkMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SizedBox(height: short ? 14 : 24),
+                            FloatingCard(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              borderRadius: 18,
+                              backgroundColor: tokens.cardSurface.withValues(
+                                alpha: 0.72,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  _buildUtilityAction(
+                                    context: context,
+                                    buttonKey: _speedButtonKey,
+                                    icon: Icons.speed_rounded,
+                                    label: '${_controller.speed}x',
+                                    active:
+                                        (_controller.speed - 1.0).abs() >= 0.01,
+                                    onTap: () => unawaited(_openSpeedMenu()),
+                                  ),
+                                  _buildUtilityAction(
+                                    context: context,
+                                    buttonKey: _sleepButtonKey,
+                                    icon: Icons.bedtime_outlined,
+                                    label: _sleepShortLabel,
+                                    active: _controller.hasSleepTimer,
+                                    onTap: () => unawaited(_openSleepMenu()),
+                                  ),
+                                  _buildUtilityAction(
+                                    context: context,
+                                    icon: Icons.format_list_bulleted_rounded,
+                                    label: '曲目(${chapters.length})',
+                                    onTap: _openTocSheet,
+                                  ),
+                                  _buildUtilityAction(
+                                    context: context,
+                                    icon: Icons.refresh_rounded,
+                                    label: '重解',
+                                    onTap: _controller.loading
+                                        ? null
+                                        : () => unawaited(
+                                            _controller.loadAndPlayChapter(
+                                              _controller.chapterIndex,
+                                              autoPlay: true,
+                                              notifyChapterChange: false,
+                                              forceRefresh: true,
+                                            ),
+                                          ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: <Widget>[
-                    MinimalPill(
-                      label: '语速 ${_speed}x',
-                      icon: Icons.speed_rounded,
-                      onTap: () => unawaited(_cycleSpeed()),
-                    ),
-                    MinimalPill(
-                      label:
-                          _sleepMinutes == 0 ? '定时关闭' : '$_sleepMinutes 分钟后停',
-                      icon: Icons.timer_outlined,
-                      selected: _sleepMinutes > 0,
-                      onTap: _cycleSleepTimer,
-                    ),
-                    MinimalPill(
-                      label: '目录 (${widget.chapters.length})',
-                      icon: Icons.format_list_bulleted_rounded,
-                      onTap: _openTocSheet,
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                );
+              },
             ),
           ),
         ],

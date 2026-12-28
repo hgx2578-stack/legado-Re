@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:design_system/design_system.dart';
+import 'package:feature_tts/feature_tts.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:reader_app/app/audio_background_bridge.dart';
 import 'package:reader_app/app/book_cover_cache.dart';
 import 'package:reader_app/app/providers.dart';
 import 'package:reader_app/app/router.dart';
@@ -24,6 +26,7 @@ class _LegadoAppState extends ConsumerState<LegadoApp> {
   @override
   void initState() {
     super.initState();
+    AudioBackgroundBridge.instance.attach(AudioPlaybackController.instance);
     _lifecycle = AppLifecycleListener(
       onPause: () {
         if (defaultTargetPlatform == TargetPlatform.android ||
@@ -72,6 +75,7 @@ class _LegadoAppState extends ConsumerState<LegadoApp> {
 
   @override
   void dispose() {
+    AudioBackgroundBridge.instance.detach();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -157,7 +161,30 @@ class _LegadoAppState extends ConsumerState<LegadoApp> {
                   : theme,
               child: BookCoverImageScope(
                 images: coverCache,
-                child: child ?? const SizedBox.shrink(),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    child ?? const SizedBox.shrink(),
+                    FloatingAudioMiniPlayer(
+                      controller: AudioPlaybackController.instance,
+                      onRestore: (book, chapters) {
+                        final restored = book.copyWith(
+                          currentChapterIndex:
+                              AudioPlaybackController.instance.chapterIndex,
+                        );
+                        unawaited(
+                          router.push(
+                            '/audio/${restored.id}',
+                            extra: ReaderRouteArgs(
+                              transientBook: restored,
+                              transientChapters: chapters,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
