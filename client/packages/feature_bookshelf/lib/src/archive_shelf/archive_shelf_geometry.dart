@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 /// Shared isometric geometry for the 3D archive bookshelf row.
@@ -19,6 +20,17 @@ abstract final class ArchiveShelfGeometry {
   static double bodyHeight(double cover) => (cover - 18) * 166 / 118 + 52;
 
   static double footprint(double spine, double cover) => spine + cover * depthX;
+
+  /// Minimum unique book count needed to span [width] without repeating copies.
+  static int minBooksToFillWidth(double width) {
+    final safeWidth = width.isFinite && width > 0 ? width : 360.0;
+    final spine = spineFor(safeWidth);
+    final cover = coverFor(safeWidth);
+    final pitch = pitchFor(safeWidth);
+    final spanNeeded =
+        (safeWidth - footprint(spine, cover)).clamp(0.0, safeWidth);
+    return math.max(2, (spanNeeded / pitch).ceil() + 1);
+  }
 
   static double pullDistance(double cover) => cover * 0.84;
 

@@ -158,4 +158,66 @@ void main() {
     expect(find.byType(ArchiveShelfCarousel), findsOneWidget);
     expect(find.text('01 / 04'), findsOneWidget);
   });
+
+  testWidgets('ArchiveShelfCarousel only loops when books fill viewport width',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    // 4 books do not fill 400px -> render exact 4 unique volumes without loop.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(ThemePreset.paperLight, AccentPreset.pureWhite),
+        home: Scaffold(
+          body: Center(
+            child: ArchiveShelfCarousel(
+              books: _sampleBooks,
+              onOpenFromCover: (_, _) {},
+              onOpenBookInfo: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('archive-volume-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('archive-volume-3')), findsOneWidget);
+    expect(find.byKey(const ValueKey('archive-volume-4')), findsNothing);
+    expect(
+      tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.chevron_left_rounded)).onPressed,
+      isNull,
+    );
+
+    // 16 books fill 400px -> enable seamless looping pool.
+    final manyBooks = List<Book>.generate(
+      16,
+      (i) => _sampleBooks[i % _sampleBooks.length].copyWith(id: 'many-$i'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(ThemePreset.paperLight, AccentPreset.pureWhite),
+        home: Scaffold(
+          body: Center(
+            child: ArchiveShelfCarousel(
+              books: manyBooks,
+              onOpenFromCover: (_, _) {},
+              onOpenBookInfo: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('archive-volume-16')), findsOneWidget);
+    expect(
+      tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.chevron_left_rounded)).onPressed,
+      isNotNull,
+    );
+  });
 }

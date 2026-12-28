@@ -81,7 +81,9 @@ class _ArchiveShelfCarouselState extends State<ArchiveShelfCarousel>
       widget.books.length,
       initial.toDouble(),
       _entrance,
-      repeatFill: widget.repeatFill && widget.books.length >= 2,
+      repeatFill:
+          widget.repeatFill &&
+          widget.books.length >= ArchiveShelfGeometry.minBooksToFillWidth(360),
     );
     _entrance.addListener(_pose.entranceTick);
     _active = ValueNotifier<int>(initial);
@@ -102,7 +104,10 @@ class _ArchiveShelfCarouselState extends State<ArchiveShelfCarousel>
   @override
   void didUpdateWidget(covariant ArchiveShelfCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final nextRepeat = widget.repeatFill && widget.books.length >= 2;
+    final nextRepeat =
+        widget.repeatFill &&
+        widget.books.length >=
+            ArchiveShelfGeometry.minBooksToFillWidth(_pose.viewport);
     final oldIndex = oldWidget.books.isEmpty
         ? 0
         : _pose.logicalFocus.round() % oldWidget.books.length;
@@ -294,8 +299,28 @@ class _ArchiveShelfCarouselState extends State<ArchiveShelfCarousel>
         final cover = ArchiveShelfGeometry.coverFor(width);
         final height = ArchiveShelfGeometry.bodyHeight(cover);
         final rowHeight = ArchiveShelfGeometry.rowHeight(cover, height);
+        final nextRepeat =
+            widget.repeatFill &&
+            widget.books.length >=
+                ArchiveShelfGeometry.minBooksToFillWidth(width);
+        final repeatChanged = _pose.repeatFill != nextRepeat;
 
+        _pose.repeatFill = nextRepeat;
         _pose.configure(width, pitch);
+        if (repeatChanged) {
+          final currentIndex = widget.books.isEmpty
+              ? 0
+              : _positiveMod(_pose.logicalFocus.round(), widget.books.length);
+          _pose.move(currentIndex.toDouble(), notify: false);
+          _command++;
+          _targetIndex = null;
+          _hapticGesture = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _scroll.hasClients) {
+              _scroll.jumpTo(_pose.logicalFocus * _pose.pitch);
+            }
+          });
+        }
 
         return CustomPaint(
           painter: _PaperGridPainter(lineColor: gridColor),
