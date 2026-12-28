@@ -1,7 +1,7 @@
 name: reader_app
 description: Legado Flutter multi-platform reading application shell.
 publish_to: none
-version: 3.26.122701+26122701
+version: 3.26.122801+26122801
 resolution: workspace
 
 environment:
